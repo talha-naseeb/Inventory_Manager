@@ -12,6 +12,9 @@ interface POSState {
   products: Product[];
   cart: CartItem[];
   fetchProducts: (query?: string, category?: string) => Promise<void>;
+  allCategories: string[];
+  allBrands: string[];
+  fetchFilterChips: () => Promise<void>;
   addItem: (product: Product, isWholesale?: boolean) => void;
   removeItem: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
@@ -80,6 +83,20 @@ export const usePOSStore = create<POSState>()(
         storeCredit: 0,
         returnExchangeData: null,
         exchangeDraft: null,
+        allCategories: [],
+        allBrands: [],
+
+        fetchFilterChips: async () => {
+          try {
+            const res = await dbService.getFilterChips();
+            set({
+              allCategories: Array.isArray(res?.categories) ? res.categories : [],
+              allBrands: Array.isArray(res?.brands) ? res.brands : [],
+            });
+          } catch {
+            // Non-fatal: chips fall back to per-product derivation in POS.
+          }
+        },
 
         fetchProducts: async (search = "", category = "All") => {
           try {
@@ -95,6 +112,7 @@ export const usePOSStore = create<POSState>()(
                 costPrice: p.cost_price,
                 stock: p.stock,
                 brand: p.brand,
+                category: p.category,
                 image: p.image,
                 description: p.description,
                 unit: p.unit || "item",
@@ -154,22 +172,23 @@ export const usePOSStore = create<POSState>()(
         },
 
         completeOrder: async (paymentMethod: string, exchangeOptions?: { balanceOutcome?: ExchangeBalanceOutcome }) => {
-          const { cart, subtotal, discount, tax, total, customerName, customerId, storeCredit, returnExchangeData, exchangeDraft } = get();
+          const { cart, customerName, customerId, storeCredit, returnExchangeData, exchangeDraft, discountType, discountValue, isTaxEnabled } = get();
           const orderId = crypto.randomUUID();
 
           if (exchangeDraft) {
             const totals = get().getExchangeTotals();
             const result = await dbService.finalizeExchange({
+              requestId: crypto.randomUUID(),
+              returnId: crypto.randomUUID(),
               replacementOrderId: orderId,
               originalOrderId: exchangeDraft.originalOrderId,
-              customerId,
-              customerName,
               returnedItems: exchangeDraft.returnedItems,
-              returnCredit: exchangeDraft.returnCredit,
               replacementItems: cart,
               paymentMethod,
               balanceOutcome: exchangeOptions?.balanceOutcome || (totals.amountDue > 0 ? "extra_paid" : "none"),
-              storeCreditUsed: Math.min(totals.returnCredit, totals.newItemsTotal),
+              discountType,
+              discountValue,
+              taxEnabled: isTaxEnabled,
             });
             if (!result?.success) throw new Error(result?.error || "Exchange finalization failed");
             get().clearCart();
@@ -178,16 +197,15 @@ export const usePOSStore = create<POSState>()(
           }
 
           const orderData = {
-            id: orderId,
-            customer_id: customerId,
-            customer_name: customerName,
-            subtotal,
-            discount,
-            tax,
-            total,
-            payment_method: paymentMethod,
-            store_credit_used: storeCredit,
-            returned_items_json: returnExchangeData ? JSON.stringify(returnExchangeData) : null,
+            requestId: crypto.randomUUID(),
+            orderId,
+            customerId,
+            customerName,
+            paymentMethod,
+            discountType,
+            discountValue,
+            taxEnabled: isTaxEnabled,
+            storeCreditUsed: storeCredit,
             items: cart,
           };
 

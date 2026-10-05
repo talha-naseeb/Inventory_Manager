@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import type { Product } from "../../types";
 import { Card } from "../ui/Card";
 import { Plus, Minus } from "lucide-react";
@@ -6,6 +6,7 @@ import { usePOSStore } from "../../store/usePOSStore";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import { ProductImage } from "../ui/ProductImage";
+import { ProductDetailModal } from "./ProductDetailModal";
 
 interface ProductCardProps {
   product: Product;
@@ -21,6 +22,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
   const itemId = `${product.id}-${priceType}`;
   const cartItem = cart.find((item) => item.id === itemId);
   const quantity = cartItem?.quantity || 0;
+  const [showDetail, setShowDetail] = useState(false);
   const unitSize = product.meters_per_unit && product.meters_per_unit > 1 ? product.meters_per_unit : 1;
   const displayQuantity = quantity > 0 ? quantity / unitSize : 0;
 
@@ -37,21 +39,23 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
   };
 
   return (
+    <>
     <Card
+      onClick={() => setShowDetail(true)}
       className={cn(
-        "group flex flex-col overflow-hidden transition-all border-slate-100 dark:border-dark-border bg-white dark:bg-dark-surface shadow-sm hover:shadow-md cursor-default p-4 h-[fit-content] gap-4 flex-[1_1_200px] min-w-[200px] max-w-[250px]",
-        quantity > 0 && (wholesaleMode ? "border-amber-400 ring-1 ring-amber-100 dark:ring-amber-900/20" : "border-primary/40 ring-1 ring-primary/10"),
+        "group flex flex-col overflow-hidden transition-all duration-200 border-2 border-slate-200/70 dark:border-dark-border bg-white dark:bg-dark-surface shadow-md hover:shadow-xl hover:-translate-y-1 hover:border-primary/50 hover:shadow-primary/10 cursor-pointer p-5 h-[fit-content] gap-4 flex-[1_1_220px] min-w-[220px] max-w-[270px]",
+        quantity > 0 && (wholesaleMode ? "border-amber-400 ring-2 ring-amber-200 dark:ring-amber-900/30 shadow-lg" : "border-primary/60 ring-2 ring-primary/25 shadow-lg shadow-primary/10"),
       )}
     >
       {/* Top Section: Image + Info */}
-      <div className='flex gap-3'>
+      <div className='flex gap-4'>
         {/* Product Image */}
-        <ProductImage src={product.image} name={product.name} className='w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-xl border border-slate-50 dark:border-dark-border shadow-sm' />
+        <ProductImage src={product.image} name={product.name} className='w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-xl border-2 border-slate-100 dark:border-dark-border shadow-md group-hover:shadow-lg transition-shadow' />
 
         {/* Product Info */}
         <div className='flex-1 min-w-0 flex flex-col justify-center'>
-          <h4 className='font-bold text-xs sm:text-sm text-slate-800 dark:text-slate-100 truncate leading-tight'>{product.name}</h4>
-          <p className='text-[10px] text-slate-400 dark:text-slate-500 line-clamp-2 leading-tight mt-1'>{product.description || "Fresh quality item."}</p>
+          <h4 title={product.name} className='font-bold text-sm text-slate-800 dark:text-slate-100 line-clamp-2 leading-snug min-h-[2.6rem]'>{product.name}</h4>
+          <p className='text-[11px] text-slate-400 dark:text-slate-500 line-clamp-2 leading-tight mt-1'>{product.description || "Fresh quality item."}</p>
           <span className='text-[8px] font-bold text-slate-300 dark:text-slate-600 uppercase tracking-widest mt-1'>{product.brand || "Standard"}</span>
         </div>
       </div>
@@ -60,9 +64,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
       <div className='flex items-center justify-between mt-auto pt-1'>
         {/* Price Left */}
         <div className='flex flex-col'>
-          <div className={cn("flex items-baseline gap-0.5", wholesaleMode ? "text-amber-600 dark:text-amber-400" : "text-slate-900 dark:text-white")}>
+          <div className={cn("flex items-baseline gap-0.5 rounded-lg px-2.5 py-1.5", wholesaleMode ? "bg-amber-500/10 text-amber-600 dark:text-amber-400" : "bg-primary/10 text-primary dark:text-white")}>
             <span className='text-[10px] font-black'>{currency}</span>
-            <span className='text-sm sm:text-base font-black leading-none'>{(wholesaleMode ? product.wholesalePrice : product.price).toFixed(1)}</span>
+            <span className='text-base sm:text-lg font-black leading-none'>{(wholesaleMode ? product.wholesalePrice : product.price).toFixed(1)}</span>
           </div>
           {wholesaleMode && <span className='text-[8px] font-black uppercase text-amber-500 tracking-tighter'>Wholesale Tier</span>}
         </div>
@@ -96,5 +100,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
         </div>
       </div>
     </Card>
+    {showDetail && <ProductDetailModal product={product} wholesaleMode={wholesaleMode} onClose={() => setShowDetail(false)} />}
+    </>
   );
 };

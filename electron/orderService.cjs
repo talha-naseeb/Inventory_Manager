@@ -1,59 +1,31 @@
-const crypto = require("crypto");
+const crypto = require("node:crypto");
+const { executePosCommand } = require("./posTransactionDomain.cjs");
 
-function normalizeOrderItem(item, orderId, storeId) {
+function legacyCheckoutPayload(orderData) {
   return {
-    id: item.id && !String(item.id).includes("-retail") && !String(item.id).includes("-wholesale")
-      ? item.id
-      : crypto.randomUUID(),
-    store_id: storeId,
-    order_id: orderId,
-    product_id: item.product_id || item.productId || null,
-    name: item.name,
-    price: Number(item.price || 0),
-    quantity: Number(item.quantity || 0),
-    total: Number(item.total || 0),
-    price_type: item.price_type || item.priceType || "retail",
-    unit: item.unit || null,
-  };
-}
-
-function buildCreateOrderOps(orderData) {
-  const { store_id = "default", items = [], ...order } = orderData;
-  const orderId = order.id || crypto.randomUUID();
-  const normalizedItems = items.map((item) => normalizeOrderItem(item, orderId, store_id));
-
-  return {
-    orderId,
-    normalizedItems,
-    ops: [
-      {
-        sql: `INSERT INTO orders (id, store_id, customer_id, customer_name, subtotal, discount, tax, total, payment_method, store_credit_used, status, staff_id, original_order_id, returned_items_json)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        params: [
-          orderId, store_id, order.customer_id || null, order.customer_name || null,
-          order.subtotal || 0, order.discount || 0, order.tax || 0, order.total || 0,
-          order.payment_method || "cash", order.store_credit_used || 0,
-          order.status || "completed", order.staff_id || null,
-          order.original_order_id || null,
-          order.returned_items_json || null,
-        ],
-      },
-      ...normalizedItems.map((item) => ({
-        sql: `INSERT INTO order_items (id, store_id, order_id, product_id, name, price, quantity, total, price_type, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        params: [item.id, item.store_id, item.order_id, item.product_id, item.name, item.price, item.quantity, item.total, item.price_type, item.unit],
-      })),
-      ...normalizedItems.filter((item) => item.product_id && item.price_type !== "return").map((item) => ({
-        sql: `UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ? AND store_id = ?`,
-        params: [item.quantity, item.product_id, store_id],
-      })),
-    ],
+    requestId: orderData.requestId || orderData.id || crypto.randomUUID(),
+    orderId: orderData.orderId || orderData.id,
+    storeId: orderData.storeId || orderData.store_id || "default",
+    staffId: orderData.staffId || orderData.staff_id || null,
+    customerId: orderData.customerId || orderData.customer_id || null,
+    customerName: orderData.customerName || orderData.customer_name || null,
+    paymentMethod: orderData.paymentMethod || orderData.payment_method || "cash",
+    discountType: orderData.discountType || "fixed",
+    discountValue: orderData.discountValue ?? orderData.discount ?? 0,
+    taxEnabled: orderData.taxEnabled ?? Number(orderData.tax || 0) > 0,
+    storeCreditUsed: orderData.storeCreditUsed ?? orderData.store_credit_used ?? 0,
+    items: (orderData.items || []).map((item) => ({ productId: item.productId || item.product_id, quantity: item.quantity, priceType: item.priceType || item.price_type || "retail" })),
   };
 }
 
 async function createOrder(db, orderData) {
-  const { orderId, ops } = buildCreateOrderOps(orderData);
-  await db.transaction(ops);
-  return { id: orderId, success: true };
+  const payload = legacyCheckoutPayload(orderData);
+  if (typeof db.posCommand === "function") return db.posCommand("checkout", payload);
+  if (db.raw) {
+    const transaction = db.raw.transaction(() => executePosCommand(db.raw, "checkout", payload));
+    return transaction();
+  }
+  throw new Error("Database does not support authoritative POS commands");
 }
 
-module.exports = { buildCreateOrderOps, createOrder, normalizeOrderItem };
+module.exports = { createOrder, legacyCheckoutPayload };

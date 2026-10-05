@@ -1,6 +1,7 @@
 const { parentPort, workerData } = require("worker_threads");
 const Database = require("better-sqlite3");
 const path = require("path");
+const { executePosCommand } = require("./posTransactionDomain.cjs");
 
 const { dbPath } = workerData;
 const db = new Database(dbPath);
@@ -29,6 +30,9 @@ parentPort.on("message", async (task) => {
       });
       transaction(params);
       result = { success: true };
+    } else if (type === "pos-command") {
+      const transaction = db.transaction(() => executePosCommand(db, task.command, task.payload));
+      result = transaction();
     } else if (type === "backup") {
       // params[0] is the destination path
       await db.backup(params[0]);
@@ -40,6 +44,6 @@ parentPort.on("message", async (task) => {
 
     parentPort.postMessage({ id, result });
   } catch (error) {
-    parentPort.postMessage({ id, error: error.message });
+    parentPort.postMessage({ id, error: { message: error.message, code: error.code, details: error.details } });
   }
 });

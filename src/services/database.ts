@@ -26,17 +26,33 @@ function mapOrder(order: Record<string, any>): Order {
   };
 }
 
+export interface BusinessProfileSettingsDTO {
+  businessType: string;
+  customStockUnit: string;
+  businessMode?: string | null;
+  customCapabilities?: string[] | null;
+}
+
 export const dbService = {
-  async getBusinessProfileSettings() {
+  async getBusinessProfileSettings(): Promise<BusinessProfileSettingsDTO> {
     return requireApi().settings.getBusinessProfile();
   },
 
-  async saveBusinessProfileSettings(settings: { businessType: string; customStockUnit: string }) {
+  async saveBusinessProfileSettings(settings: {
+    businessType: string;
+    customStockUnit: string;
+    businessMode: string;
+    customCapabilities: string[];
+  }) {
     return requireApi().settings.setBusinessProfile(settings);
   },
 
   async searchProducts(search: string, category: string) {
     return requireApi().products.search({ search, category });
+  },
+
+  async getFilterChips(): Promise<{ categories: string[]; brands: string[] }> {
+    return requireApi().products.getFilterChips();
   },
 
   async getProductBySku(sku: string) {
@@ -115,7 +131,7 @@ export const dbService = {
     return requireApi().orders.create(orderData);
   },
 
-  async recordReturn(returnData: { orderId: string; value: number; items: Array<Record<string, unknown>>; status?: string }) {
+  async recordReturn(returnData: { requestId: string; returnId: string; orderId: string; balanceOutcome: "cash_refund" | "store_credit"; items: Array<Record<string, unknown>> }) {
     return requireApi().returns.create(returnData);
   },
 
@@ -205,8 +221,8 @@ export const dbService = {
   async clearSales() { return requireApi().database.clear({ type: "sales" }); },
   async clearCustomers() { return requireApi().database.clear({ type: "customers" }); },
   async factoryReset() { return requireApi().database.clear({ type: "full" }); },
-  async backup() { return requireApi().database.backup(); },
-  async restore() { return requireApi().database.restore(); },
+  async backup(password: string) { return requireApi().database.backup({ password }); },
+  async restore(password: string) { return requireApi().database.restore({ password }); },
 };
 
 export type { DateRange };

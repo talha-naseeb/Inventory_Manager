@@ -11,6 +11,19 @@ export const DatabaseSettings: React.FC = () => {
   const [confirmingAction, setConfirmingAction] = useState<ActionType | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
+  const [backupPassword, setBackupPassword] = useState("");
+  const [backupConfirm, setBackupConfirm] = useState("");
+  const [restorePassword, setRestorePassword] = useState("");
+  const [showRestoreInput, setShowRestoreInput] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(false);
+
+  const passwordsValid = backupPassword.length >= 8 && backupPassword === backupConfirm;
+
+  const clearBackupPasswords = () => {
+    setBackupPassword("");
+    setBackupConfirm("");
+    setRestorePassword("");
+  };
 
   const handleAction = async (type: ActionType) => {
     setIsProcessing(true);
@@ -31,16 +44,17 @@ export const DatabaseSettings: React.FC = () => {
           result = await dbService.factoryReset();
           break;
         case "backup":
-          result = await dbService.backup();
+          result = await dbService.backup(backupPassword);
           if (result?.success && result.path) {
-            setStatusMsg({ type: "success", text: `Backup saved to: ${result.path}` });
+            setStatusMsg({ type: "success", text: `Encrypted backup saved to: ${result.path}` });
+            clearBackupPasswords();
             setConfirmingAction(null);
             setIsProcessing(false);
             return;
           }
           break;
         case "restore":
-          result = await dbService.restore();
+          result = await dbService.restore(restorePassword);
           // If successful, the app will restart, so we don't need to handle it here
           break;
       }
@@ -115,13 +129,39 @@ export const DatabaseSettings: React.FC = () => {
               <div className='mb-4'>
                 <div className='flex items-center gap-2 mb-2'>
                   <Download size={20} className='text-blue-600' />
-                  <h4 className='font-bold text-slate-800 dark:text-slate-100'>Create Backup</h4>
+                  <h4 className='font-bold text-slate-800 dark:text-slate-100'>Create Encrypted Backup</h4>
                 </div>
-                <p className='text-xs text-slate-500 leading-relaxed'>Creates a complete copy of your local database. Save this to a USB drive or cloud storage.</p>
+                <p className='text-xs text-slate-500 leading-relaxed'>AES-256 encrypted copy of your database. <b>Keep the password safe</b> — backups cannot be restored without it.</p>
+                <div className='mt-3 space-y-2'>
+                  <input
+                    type={showPasswords ? "text" : "password"}
+                    value={backupPassword}
+                    onChange={(e) => setBackupPassword(e.target.value)}
+                    placeholder='Backup password (min 8 characters)'
+                    className='w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-800 dark:text-slate-100 placeholder:text-slate-400'
+                  />
+                  <input
+                    type={showPasswords ? "text" : "password"}
+                    value={backupConfirm}
+                    onChange={(e) => setBackupConfirm(e.target.value)}
+                    placeholder='Confirm password'
+                    className='w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-800 dark:text-slate-100 placeholder:text-slate-400'
+                  />
+                  <label className='flex items-center gap-2 text-xs text-slate-500 cursor-pointer'>
+                    <input type='checkbox' checked={showPasswords} onChange={(e) => setShowPasswords(e.target.checked)} className='rounded' />
+                    Show passwords
+                  </label>
+                  {backupPassword.length > 0 && backupPassword.length < 8 && (
+                    <p className='text-[11px] text-rose-600'>Password must be at least 8 characters.</p>
+                  )}
+                  {backupConfirm.length > 0 && backupPassword !== backupConfirm && (
+                    <p className='text-[11px] text-rose-600'>Passwords do not match.</p>
+                  )}
+                </div>
               </div>
-              <Button variant='outline' size='sm' className='w-full' onClick={() => handleAction("backup")} disabled={isProcessing}>
+              <Button variant='outline' size='sm' className='w-full' onClick={() => handleAction("backup")} disabled={isProcessing || !passwordsValid}>
                 <Download size={14} className='mr-2' />
-                {isProcessing && confirmingAction === "backup" ? "Backing up..." : "Download Backup"}
+                {isProcessing ? "Encrypting backup..." : "Create Encrypted Backup"}
               </Button>
             </div>
 
@@ -131,12 +171,35 @@ export const DatabaseSettings: React.FC = () => {
                   <Upload size={20} className='text-indigo-600' />
                   <h4 className='font-bold text-slate-800 dark:text-slate-100'>Restore Database</h4>
                 </div>
-                <p className='text-xs text-slate-500 leading-relaxed'>Restore from a previously created backup. <b>Warning:</b> This will overwrite current data and restart the app.</p>
+                <p className='text-xs text-slate-500 leading-relaxed'>Restore from an encrypted backup. The backup is verified before anything is overwritten. <b>Warning:</b> This will overwrite current data and restart the app.</p>
+                {showRestoreInput && (
+                  <div className='mt-3'>
+                    <input
+                      type={showPasswords ? "text" : "password"}
+                      value={restorePassword}
+                      onChange={(e) => setRestorePassword(e.target.value)}
+                      placeholder='Backup password'
+                      className='w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-800 dark:text-slate-100 placeholder:text-slate-400'
+                    />
+                  </div>
+                )}
               </div>
-              <Button variant='outline' size='sm' className='w-full' onClick={() => handleAction("restore")} disabled={isProcessing}>
-                <Upload size={14} className='mr-2' />
-                Restore Backup
-              </Button>
+              {!showRestoreInput ? (
+                <Button variant='outline' size='sm' className='w-full' onClick={() => setShowRestoreInput(true)} disabled={isProcessing}>
+                  <Upload size={14} className='mr-2' />
+                  Restore Backup
+                </Button>
+              ) : (
+                <div className='flex gap-2'>
+                  <Button variant='outline' size='sm' className='flex-1' onClick={() => handleAction("restore")} disabled={isProcessing || restorePassword.length < 8}>
+                    <Upload size={14} className='mr-2' />
+                    {isProcessing ? "Verifying..." : "Verify & Restore"}
+                  </Button>
+                  <Button variant='outline' size='sm' className='flex-1' onClick={() => { setShowRestoreInput(false); setRestorePassword(""); }} disabled={isProcessing}>
+                    Cancel
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </CardContent>

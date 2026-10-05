@@ -25,6 +25,7 @@ declare global {
       upsert: (payload: { product: Record<string, unknown>; rolls: Array<Record<string, unknown>> }) => Promise<string>;
       delete: (payload: { id: string }) => Promise<Result>;
       bulkImport: (payload: { products: Array<Record<string, unknown>> }) => Promise<Result>;
+      getFilterChips: () => Promise<{ categories: string[]; brands: string[] }>;
     };
     customers: {
       search: (payload: { search: string }) => Promise<any[]>;

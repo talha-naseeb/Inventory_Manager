@@ -13,6 +13,8 @@ export interface Product {
   costPrice?: number;
   image?: string;
   stock: number;
+  track_stock?: number;
+  category?: string;
   unit?: string;
   meters_per_unit?: number;
   metersPerUnit?: number;

@@ -18,8 +18,14 @@ worker.on("message", (response) => {
   const request = pendingRequests.get(id);
   
   if (request) {
-    if (error) request.reject(new Error(error));
-    else request.resolve(result);
+    if (error) {
+      const domainError = new Error(typeof error === "string" ? error : error.message);
+      if (typeof error === "object") {
+        domainError.code = error.code;
+        domainError.details = error.details;
+      }
+      request.reject(domainError);
+    } else request.resolve(result);
     pendingRequests.delete(id);
   }
 });
@@ -32,6 +38,7 @@ const db = {
   get: (sql, params = []) => dispatch("get", sql, params),
   run: (sql, params = []) => dispatch("run", sql, params),
   transaction: (queries) => dispatch("transaction", null, queries),
+  posCommand: (command, payload) => dispatch("pos-command", null, null, { command, payload }),
   backup: (destPath) => dispatch("backup", null, [destPath]),
   close: () => dispatch("close"),
   
@@ -43,11 +50,11 @@ const db = {
   })
 };
 
-function dispatch(type, sql, params) {
+function dispatch(type, sql, params, extra = {}) {
   const id = uuidv4();
   return new Promise((resolve, reject) => {
     pendingRequests.set(id, { resolve, reject });
-    worker.postMessage({ id, type, sql, params });
+    worker.postMessage({ id, type, sql, params, ...extra });
   });
 }
 

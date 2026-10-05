@@ -6,6 +6,7 @@ import { useBusinessProfile } from "../../hooks/useBusinessProfile";
 
 interface CartItemProps {
   id: string;
+  index?: number;
   productId?: string;
   name: string;
   price: number;
@@ -19,7 +20,7 @@ interface CartItemProps {
   onUpdatePrice?: (newPrice: number) => void;
 }
 
-export const CartItem: React.FC<CartItemProps> = ({ name, price, wholesalePrice, quantity, total, priceType, unit, isReturn, onUpdateQty, onUpdatePrice }) => {
+export const CartItem: React.FC<CartItemProps> = ({ index, name, price, wholesalePrice, quantity, total, priceType, unit, isReturn, onUpdateQty, onUpdatePrice }) => {
   const { businessDetails } = useThemeStore();
   const profile = useBusinessProfile();
   const currency = businessDetails.currency;
@@ -48,21 +49,26 @@ export const CartItem: React.FC<CartItemProps> = ({ name, price, wholesalePrice,
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 p-4 rounded-2xl transition-all group",
+        "flex flex-col gap-3 p-4 rounded-2xl transition-all duration-200 group border-2",
         isReturn
-          ? "bg-rose-50/50 dark:bg-rose-500/5 border border-dashed border-rose-200 dark:border-rose-500/20"
-          : "bg-white dark:bg-dark-surface border border-slate-100 dark:border-dark-border hover:shadow-md",
+          ? "bg-rose-50/50 dark:bg-rose-500/5 border-dashed border-rose-300 dark:border-rose-500/30"
+          : "bg-white dark:bg-dark-surface border-slate-200/70 dark:border-dark-border border-l-4 border-l-primary shadow-md hover:shadow-xl hover:-translate-y-0.5",
       )}
     >
-      {/* Row 1: Header (Name + Badges + Trash) */}
+      {/* Row 1: Header (Number + Name + Badges + Trash) */}
       <div className='flex items-center justify-between'>
         <div className='flex items-center gap-2 min-w-0'>
+          {index != null && (
+            <div className='flex items-center justify-center w-7 h-7 rounded-full bg-gradient-to-br from-primary to-primary/70 text-white text-xs font-black shrink-0 shadow-md shadow-primary/40 ring-2 ring-primary/25'>
+              {index}
+            </div>
+          )}
           {!isReturn && (
             <div className='text-slate-300 group-hover:text-slate-400 cursor-grab active:cursor-grabbing'>
               <GripVertical size={14} />
             </div>
           )}
-          <h5 className='font-bold text-sm truncate text-slate-900 dark:text-white'>{name}</h5>
+          <h5 title={name} className='font-bold text-sm truncate text-slate-900 dark:text-white'>{name}</h5>
           {isReturn && <span className='px-1.5 py-0.5 bg-rose-100 text-rose-600 text-[8px] font-black uppercase rounded'>Return</span>}
           {priceType === "wholesale" && <span className='px-1.5 py-0.5 bg-amber-100 text-amber-600 text-[8px] font-black uppercase rounded'>WS</span>}
         </div>
@@ -139,7 +145,7 @@ export const CartItem: React.FC<CartItemProps> = ({ name, price, wholesalePrice,
         </div>
         <div className='flex flex-col items-end'>
           <span className='text-[8px] font-black uppercase text-slate-400 tracking-[0.2em]'>Line Total</span>
-          <span className={cn("font-black text-sm", isReturn ? "text-rose-600" : "text-primary")}>
+          <span className={cn("font-black text-sm rounded-lg px-2.5 py-1", isReturn ? "text-rose-600 bg-rose-500/10" : "text-primary bg-primary/10")}>
             {isReturn ? "-" : ""}
             {currency} {total.toFixed(2)}
           </span>

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     upsert: (payload) => call("products:upsert", payload),
     delete: (payload) => call("products:delete", payload),
     bulkImport: (payload) => call("products:bulkImport", payload),
+    getFilterChips: () => callEmpty("products:getFilterChips"),
   },
   customers: {
     search: (payload) => call("customers:search", payload),
@@ -77,8 +78,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   files: { selectProductImage: () => callEmpty("files:selectProductImage") },
   database: {
     clear: (payload) => call("database:clear", payload),
-    backup: () => callEmpty("database:backup"),
-    restore: () => callEmpty("database:restore"),
+    backup: (payload) => call("database:backup", payload),
+    restore: (payload) => call("database:restore", payload),
   },
   settings: {
     getBusinessProfile: () => callEmpty("settings:getBusinessProfile"),

@@ -13,6 +13,9 @@ import { useThemeStore } from "../store/useThemeStore";
 import { cn } from "../lib/utils";
 import { ScannerModal } from "../components/ui/ScannerModal";
 import { useBusinessProfile } from "../hooks/useBusinessProfile";
+import { useBusinessMode } from "../hooks/useBusinessMode";
+import { CAPABILITY_DEFS } from "../config/businessModes";
+import { ModeIcon } from "../components/businessMode/ModeIcon";
 
 export const POS: React.FC = () => {
   const [search, setSearch] = useState("");
@@ -33,6 +36,9 @@ export const POS: React.FC = () => {
   const {
     products,
     fetchProducts,
+    allCategories,
+    allBrands,
+    fetchFilterChips,
     cart,
     updateQuantity,
     updateItemPrice,
@@ -54,6 +60,9 @@ export const POS: React.FC = () => {
   } = usePOSStore();
   const { businessDetails } = useThemeStore();
   const profile = useBusinessProfile();
+  const { mode, capabilities } = useBusinessMode();
+  const capabilityLabels =
+    capabilities.length > 0 ? capabilities.map((flag) => CAPABILITY_DEFS[flag].label).join(", ") : "standard retail";
   const currency = businessDetails.currency;
   const unitFor = (item: OrderItem) => {
     const normalizedUnit = item.unit?.trim();
@@ -65,6 +74,10 @@ export const POS: React.FC = () => {
   useEffect(() => {
     fetchProducts(search, selectedCategory);
   }, [search, selectedCategory, fetchProducts]);
+
+  useEffect(() => {
+    fetchFilterChips();
+  }, [fetchFilterChips]);
 
   // Search customers as user types (single input drives both name + search)
   useEffect(() => {
@@ -112,7 +125,16 @@ export const POS: React.FC = () => {
     setCustomerResults([]);
   };
 
-  const brands = ["All", ...new Set(products.map((p) => p.brand).filter(Boolean))];
+  // Filter chips come from store-wide distinct values, so every tab stays
+  // visible no matter which category is currently selected. Prefer real
+  // categories; fall back to brands, then to whatever the loaded products carry.
+  const chipSource =
+    allCategories.length > 0
+      ? allCategories
+      : allBrands.length > 0
+        ? allBrands
+        : [...new Set(products.map((p) => p.category || p.brand).filter(Boolean))];
+  const chips = ["All", ...chipSource];
   const exchangeTotals = getExchangeTotals();
 
   const handleOpenCheckout = (method: "cash" | "card" | null = null) => {
@@ -214,20 +236,29 @@ export const POS: React.FC = () => {
                 <path d='M12 21h.01' />
               </svg>
             </Button>
+            <div
+              className='hidden sm:flex h-12 items-center gap-2 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-surface px-3 shadow-sm'
+              title={`Business mode: ${mode.label} — ${capabilityLabels}`}
+            >
+              <ModeIcon name={mode.icon} size={16} className='text-primary' />
+              <span className='text-xs font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap'>{mode.label}</span>
+            </div>
           </div>
         </div>
 
         <div className='flex gap-2 overflow-x-auto pb-3 scrollbar-hide'>
-          {brands.map((brand) => (
+          {chips.map((chip) => (
             <button
-              key={brand}
-              onClick={() => setSelectedCategory(brand || "All")}
+              key={chip}
+              onClick={() => setSelectedCategory(chip || "All")}
               className={cn(
-                "px-4 py-2 rounded-lg text-sm font-medium transition-all",
-                selectedCategory === brand ? "bg-primary text-white shadow-md" : "bg-slate-100 dark:bg-dark-surface text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700",
+                "px-5 py-2.5 rounded-full text-sm font-bold transition-all whitespace-nowrap border",
+                selectedCategory === chip
+                  ? "bg-gradient-to-br from-primary to-primary/75 text-white border-primary shadow-lg shadow-primary/30 scale-[1.04]"
+                  : "bg-white dark:bg-dark-surface text-slate-600 dark:text-slate-300 border-slate-200 dark:border-dark-border hover:border-primary/60 hover:text-primary hover:shadow-md",
               )}
             >
-              {brand}
+              {chip}
             </button>
           ))}
         </div>
@@ -246,7 +277,9 @@ export const POS: React.FC = () => {
             <div className='flex items-center gap-2'>
               <ShoppingCart size={18} className='text-primary' />
               <CardTitle className='text-base'>Current Order</CardTitle>
-              <div className='bg-primary/10 text-primary text-[10px] font-bold px-2 py-0.5 rounded-full'>{cart.length}</div>
+              <div className='bg-primary text-white text-xs font-black px-3 py-1 rounded-full shadow-lg shadow-primary/25'>
+                {cart.length} {cart.length === 1 ? "item" : "items"}
+              </div>
             </div>
             <Button variant='ghost' size='icon' onClick={clearCart} disabled={cart.length === 0} className='h-8 w-8 text-slate-400 hover:text-danger'>
               <Trash2 size={16} />
@@ -311,9 +344,9 @@ export const POS: React.FC = () => {
                       <CartItem {...item} wholesalePrice={0} isReturn onUpdateQty={() => {}} />
                     </div>
                   ))}
-                {cart.map((item) => (
+                {cart.map((item, i) => (
                   <Reorder.Item key={item.id} value={item} className='cursor-grab active:cursor-grabbing text-slate-900 dark:text-white'>
-                    <CartItem {...item} wholesalePrice={item.wholesalePrice} onUpdateQty={(qty) => updateQuantity(item.id, qty)} onUpdatePrice={(newPrice) => updateItemPrice(item.id, newPrice)} />
+                    <CartItem {...item} index={i + 1} wholesalePrice={item.wholesalePrice} onUpdateQty={(qty) => updateQuantity(item.id, qty)} onUpdatePrice={(newPrice) => updateItemPrice(item.id, newPrice)} />
                   </Reorder.Item>
                 ))}
               </Reorder.Group>

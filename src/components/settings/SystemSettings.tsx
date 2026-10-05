@@ -1,16 +1,30 @@
 import { useEffect, useRef, useState } from "react";
-import { Globe, DollarSign, Clock, Store, Check } from "lucide-react";
+import { Globe, DollarSign, Clock, Check, SlidersHorizontal } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { useThemeStore } from "../../store/useThemeStore";
-import { BUSINESS_PROFILE_TYPES, type BusinessType } from "../../config/businessProfiles";
+import type { BusinessType } from "../../config/businessProfiles";
+import {
+  BUSINESS_MODE_IDS,
+  BUSINESS_MODES,
+  CAPABILITIES,
+  CAPABILITY_DEFS,
+  getBusinessMode,
+  type BusinessModeSelection,
+  type Capability,
+} from "../../config/businessModes";
+import { useBusinessMode } from "../../hooks/useBusinessMode";
 import { useBusinessProfile } from "../../hooks/useBusinessProfile";
 import { useBusinessProfileStore } from "../../store/useBusinessProfileStore";
 import { cn } from "../../lib/utils";
+import { ModeIcon } from "../businessMode/ModeIcon";
+import { CapabilityDevPanel } from "./CapabilityDevPanel";
 
 export const SystemSettings: React.FC = () => {
   const { businessDetails, setBusinessDetails } = useThemeStore();
   const profile = useBusinessProfile();
+  const { modeId: selectedMode } = useBusinessMode();
+  const customCapabilities = useBusinessProfileStore((s) => s.customCapabilities);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [customStockUnitDraft, setCustomStockUnitDraft] = useState(profile.customStockUnit);
   const isMountedRef = useRef(true);
@@ -51,7 +65,7 @@ export const SystemSettings: React.FC = () => {
     }, 3000);
   };
 
-  const saveProfile = async (next: { businessType?: BusinessType; customStockUnit?: string }) => {
+  const saveProfile = async (next: { businessType?: BusinessType; customStockUnit?: string; businessMode?: BusinessModeSelection; customCapabilities?: Capability[] }) => {
     const currentProfile = useBusinessProfileStore.getState();
     const saveRequestId = ++saveRequestRef.current;
 
@@ -59,6 +73,8 @@ export const SystemSettings: React.FC = () => {
       const result = await profile.save({
         businessType: next.businessType ?? currentProfile.businessType,
         customStockUnit: next.customStockUnit ?? currentProfile.customStockUnit,
+        businessMode: next.businessMode ?? currentProfile.businessMode,
+        customCapabilities: next.customCapabilities ?? currentProfile.customCapabilities,
       });
 
       if (saveRequestId !== saveRequestRef.current) {
@@ -70,7 +86,7 @@ export const SystemSettings: React.FC = () => {
         return;
       }
 
-      showStatusMessage({ type: "success", text: "Business profile updated - inventory labels refreshed." });
+      showStatusMessage({ type: "success", text: "Business mode updated — the app reshaped itself around it." });
     } catch (error) {
       if (saveRequestId !== saveRequestRef.current) {
         return;
@@ -81,6 +97,24 @@ export const SystemSettings: React.FC = () => {
         text: error instanceof Error ? error.message : "Failed to update business profile.",
       });
     }
+  };
+
+  const selectMode = (modeId: BusinessModeSelection) => {
+    if (modeId === selectedMode || profile.isSaving) return;
+    const mode = getBusinessMode(modeId);
+    void saveProfile({
+      businessMode: modeId,
+      // Keep the inventory language (nouns/units) in sync with the mode;
+      // Custom keeps whatever the shop already uses.
+      ...(modeId === "custom" ? {} : { businessType: mode.profileType }),
+    });
+  };
+
+  const toggleCustomCapability = (flag: Capability) => {
+    if (profile.isSaving) return;
+    const current = useBusinessProfileStore.getState().customCapabilities;
+    const next = current.includes(flag) ? current.filter((f) => f !== flag) : [...current, flag];
+    void saveProfile({ businessMode: "custom", customCapabilities: next });
   };
 
   const saveCustomStockUnit = () => {
@@ -134,8 +168,8 @@ export const SystemSettings: React.FC = () => {
           <section className='space-y-4'>
             <div className='flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between'>
               <div>
-                <h4 className='text-sm font-bold text-slate-800 dark:text-slate-100'>Business type</h4>
-                <p className='text-xs text-slate-500'>Choose the inventory language that best fits your shop.</p>
+                <h4 className='text-sm font-bold text-slate-800 dark:text-slate-100'>Business mode</h4>
+                <p className='text-xs text-slate-500'>Choose what your business is — the whole app reshapes itself around it.</p>
               </div>
               {statusMessage && (
                 <p
@@ -154,21 +188,19 @@ export const SystemSettings: React.FC = () => {
             </div>
 
             <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-              {BUSINESS_PROFILE_TYPES.map((businessType) => {
-                const businessProfile = profile.profiles[businessType];
-                const isActive = profile.businessType === businessType;
+              {BUSINESS_MODE_IDS.map((modeId) => {
+                const mode = BUSINESS_MODES[modeId];
+                const isActive = selectedMode === modeId;
+                const chipLabels = mode.capabilities.slice(0, 3).map((flag) => CAPABILITY_DEFS[flag].label);
+                const extraCount = mode.capabilities.length - chipLabels.length;
 
                 return (
                   <button
-                    key={businessType}
+                    key={modeId}
                     type='button'
                     disabled={profile.isSaving}
                     aria-pressed={isActive}
-                    onClick={() => {
-                      if (!isActive) {
-                        void saveProfile({ businessType });
-                      }
-                    }}
+                    onClick={() => selectMode(modeId)}
                     className={cn(
                       "group relative rounded-2xl border p-4 text-left transition-all focus:outline-none focus:ring-2 focus:ring-primary/30 focus:ring-offset-2 focus:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-dark-surface",
                       isActive
@@ -185,7 +217,7 @@ export const SystemSettings: React.FC = () => {
                             : "bg-slate-100 text-slate-500 group-hover:bg-primary/10 group-hover:text-primary dark:bg-slate-700 dark:text-slate-300",
                         )}
                       >
-                        <Store size={16} aria-hidden='true' />
+                        <ModeIcon name={mode.icon} size={16} />
                       </span>
                       {isActive && (
                         <span className='rounded-full bg-primary p-1 text-white'>
@@ -193,14 +225,103 @@ export const SystemSettings: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <p className='text-sm font-bold text-slate-900 dark:text-slate-100'>{businessProfile.label}</p>
-                    <p className='mt-1 text-xs text-slate-500'>
-                      {businessProfile.productNoun.plural} tracked in {businessProfile.stockUnit.plural}
-                    </p>
+                    <p className='text-sm font-bold text-slate-900 dark:text-slate-100'>{mode.label}</p>
+                    <p className='mt-1 text-xs text-slate-500'>{mode.tagline}</p>
+                    <div className='mt-2 flex flex-wrap gap-1'>
+                      {chipLabels.map((label) => (
+                        <span key={label} className='rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-700 dark:text-slate-300'>
+                          {label}
+                        </span>
+                      ))}
+                      {extraCount > 0 && (
+                        <span className='rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary'>
+                          +{extraCount}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })}
+              <button
+                key='custom'
+                type='button'
+                disabled={profile.isSaving}
+                aria-pressed={selectedMode === "custom"}
+                onClick={() => selectMode("custom")}
+                className={cn(
+                  "group relative rounded-2xl border border-dashed p-4 text-left transition-all focus:outline-none focus:ring-2 focus:ring-primary/30 focus:ring-offset-2 focus:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-dark-surface",
+                  selectedMode === "custom"
+                    ? "border-primary bg-primary/5 shadow-sm shadow-primary/10 dark:bg-primary/10"
+                    : "border-slate-300 bg-white hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md dark:border-dark-border dark:bg-slate-800/50 dark:hover:border-primary/40",
+                )}
+              >
+                <div className='mb-3 flex items-center justify-between gap-3'>
+                  <span
+                    className={cn(
+                      "rounded-xl p-2 transition-colors",
+                      selectedMode === "custom"
+                        ? "bg-primary text-white"
+                        : "bg-slate-100 text-slate-500 group-hover:bg-primary/10 group-hover:text-primary dark:bg-slate-700 dark:text-slate-300",
+                    )}
+                  >
+                    <SlidersHorizontal size={16} aria-hidden='true' />
+                  </span>
+                  {selectedMode === "custom" && (
+                    <span className='rounded-full bg-primary p-1 text-white'>
+                      <Check size={14} aria-hidden='true' />
+                    </span>
+                  )}
+                </div>
+                <p className='text-sm font-bold text-slate-900 dark:text-slate-100'>Custom</p>
+                <p className='mt-1 text-xs text-slate-500'>Hand-pick capabilities for hybrid shops</p>
+                <div className='mt-2 flex flex-wrap gap-1'>
+                  <span className='rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary'>
+                    {customCapabilities.length} selected
+                  </span>
+                </div>
+              </button>
             </div>
+
+            {selectedMode === "custom" && (
+              <div className='rounded-2xl border border-slate-200 bg-white p-4 dark:border-dark-border dark:bg-slate-800/50'>
+                <p className='text-sm font-bold text-slate-800 dark:text-slate-100'>Custom capabilities</p>
+                <p className='mt-1 text-xs text-slate-500'>Pick exactly what this shop needs. Dependencies (e.g. kitchen display needs tables) are enabled automatically.</p>
+                <div className='mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'>
+                  {CAPABILITIES.map((flag) => {
+                    const def = CAPABILITY_DEFS[flag];
+                    const isOn = customCapabilities.includes(flag);
+                    return (
+                      <button
+                        key={flag}
+                        type='button'
+                        disabled={profile.isSaving}
+                        aria-pressed={isOn}
+                        onClick={() => toggleCustomCapability(flag)}
+                        className={cn(
+                          "flex items-start gap-3 rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60",
+                          isOn
+                            ? "border-primary bg-primary/5 dark:bg-primary/10"
+                            : "border-slate-200 hover:border-primary/40 dark:border-dark-border",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors",
+                            isOn ? "border-primary bg-primary text-white" : "border-slate-300 dark:border-slate-600",
+                          )}
+                        >
+                          {isOn && <Check size={12} aria-hidden='true' />}
+                        </span>
+                        <span>
+                          <span className='block text-xs font-bold text-slate-800 dark:text-slate-100'>{def.label}</span>
+                          <span className='mt-0.5 block text-[11px] leading-snug text-slate-500'>{def.description}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className='grid grid-cols-1 gap-4 rounded-2xl border border-slate-100 bg-slate-50/80 p-4 dark:border-dark-border dark:bg-slate-800/40 md:grid-cols-[minmax(0,1fr)_minmax(260px,0.8fr)]'>
               <div className='space-y-2'>
@@ -395,6 +516,8 @@ export const SystemSettings: React.FC = () => {
           </div>
         </CardContent>
       </Card>
+
+      {import.meta.env.DEV && <CapabilityDevPanel />}
     </div>
   );
 };

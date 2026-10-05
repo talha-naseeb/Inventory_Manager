@@ -7,17 +7,23 @@ const {
   assertExactKeys,
   assertPlainObject,
   readArray,
+  readBoolean,
   readEnum,
   readNumber,
   readString,
   validatePin,
 } = require("./ipcSecurity.cjs");
 const { emptyPayload } = require("./ipcRouter.cjs");
+const { BackupError, encryptBackup, decryptBackup, validateRestoredDb } = require("./backupService.cjs");
 
 const BUSINESS_TYPES = ["textile", "grocery", "icecream", "electronics", "pharmacy", "bakery", "restaurant", "general"];
+// Canonical capability/mode ids live in src/config/businessModes.ts (the UI's single source of
+// truth). These mirrors exist only for main-process payload validation — keep them in sync.
+const BUSINESS_MODE_IDS = ["fashion", "textile", "grocery", "restaurant", "bakery", "pharmacy", "electronics", "jewelry", "salon", "hardware", "books", "general", "custom"];
+const CAPABILITY_IDS = ["variants", "fabric_measurement", "expiry_tracking", "batch_tracking", "weight_pricing", "serial_tracking", "warranty_tracking", "prescription_records", "gold_rate_pricing", "making_charges", "tables", "kitchen_display", "modifiers", "split_bills", "qr_ordering", "appointments", "staff_commission", "service_packages", "bulk_units", "quotations", "recipes_bom", "barcode_labels", "season_collections", "brands"];
 const STAFF_ROLES = ["cashier", "manager", "admin", "owner"];
 const STAFF_STATUSES = ["active", "inactive"];
-const ORDER_STATUSES = ["all", "completed", "pending", "cancelled", "returned"];
+const ORDER_STATUSES = ["all", "completed", "pending", "cancelled", "partially_returned", "returned"];
 const CLEAR_TYPES = ["inventory", "sales", "customers", "full"];
 
 function id(value, label = "id") {
@@ -45,13 +51,14 @@ function validateDateRange(payload, extraKeys = []) {
 }
 
 function validateProduct(input) {
-  assertExactKeys(input, ["id", "name", "description", "sku", "brand_id", "price", "wholesale_price", "cost_price", "image", "stock", "unit", "meters_per_unit", "hsn_code", "tax_rate"], "product");
+  assertExactKeys(input, ["id", "name", "description", "sku", "brand_id", "category", "price", "wholesale_price", "cost_price", "image", "stock", "unit", "meters_per_unit", "hsn_code", "tax_rate", "track_stock"], "product");
   return {
     id: input.id ? id(input.id, "product.id") : crypto.randomUUID(),
     name: readString(input.name, "product.name", { min: 1, max: 160 }),
     description: optionalString(input.description, "product.description", 2_000),
     sku: optionalString(input.sku, "product.sku", 80),
     brand_id: input.brand_id ? id(input.brand_id, "product.brand_id") : null,
+    category: optionalString(input.category, "product.category", 120),
     price: readNumber(input.price, "product.price", { min: 0, max: 1_000_000_000 }),
     wholesale_price: readNumber(input.wholesale_price ?? 0, "product.wholesale_price", { min: 0, max: 1_000_000_000 }),
     cost_price: readNumber(input.cost_price ?? 0, "product.cost_price", { min: 0, max: 1_000_000_000 }),
@@ -61,6 +68,7 @@ function validateProduct(input) {
     meters_per_unit: readNumber(input.meters_per_unit ?? 1, "product.meters_per_unit", { min: 0.000001, max: 1_000_000 }),
     hsn_code: optionalString(input.hsn_code, "product.hsn_code", 64),
     tax_rate: readNumber(input.tax_rate ?? 0, "product.tax_rate", { min: 0, max: 100 }),
+    track_stock: readBoolean(input.track_stock ?? true, "product.track_stock") ? 1 : 0,
   };
 }
 
@@ -87,17 +95,13 @@ function validateCustomer(input) {
 }
 
 function validateOrderItem(input, index) {
-  assertExactKeys(input, ["id", "product_id", "productId", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code"], `items[${index}]`);
+  assertExactKeys(input, ["id", "orderItemId", "product_id", "productId", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code"], `items[${index}]`);
   const productId = input.product_id || input.productId;
   return {
-    ...(input.id ? { id: id(String(input.id).replace(/-(retail|wholesale)$/, ""), `items[${index}].id`) } : {}),
+    ...(input.orderItemId ? { orderItemId: id(input.orderItemId, `items[${index}].orderItemId`) } : {}),
     productId: productId ? id(productId, `items[${index}].productId`) : null,
-    name: readString(input.name, `items[${index}].name`, { min: 1, max: 160 }),
-    price: readNumber(Number(input.price), `items[${index}].price`, { min: 0, max: 1_000_000_000 }),
     quantity: readNumber(Number(input.quantity), `items[${index}].quantity`, { min: 0.000001, max: 1_000_000 }),
-    total: readNumber(Number(input.total ?? Number(input.price) * Number(input.quantity)), `items[${index}].total`, { min: 0, max: 1_000_000_000 }),
     priceType: readEnum(input.price_type || input.priceType || "retail", `items[${index}].priceType`, ["retail", "wholesale", "return"]),
-    unit: optionalString(input.unit, `items[${index}].unit`, 64),
   };
 }
 
@@ -164,24 +168,41 @@ function registerApplicationIpc({
   router.authenticated("auth:logout", emptyPayload, ({ event }) => sessionManager.logout(event.sender.id));
 
   router.secure("settings:getBusinessProfile", "session:use", emptyPayload, async () => {
-    const rows = await db.all("SELECT key, value FROM settings WHERE key IN (?, ?)", ["business_type", "custom_stock_unit"]);
+    const rows = await db.all("SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)", ["business_type", "custom_stock_unit", "business_mode", "business_mode_custom"]);
     const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+    let customCapabilities = [];
+    try {
+      const parsed = JSON.parse(values.business_mode_custom || "[]");
+      if (Array.isArray(parsed)) customCapabilities = parsed.filter((flag) => CAPABILITY_IDS.includes(flag));
+    } catch {
+      customCapabilities = [];
+    }
     return {
       businessType: BUSINESS_TYPES.includes(values.business_type) ? values.business_type : "general",
       customStockUnit: values.custom_stock_unit || "",
+      businessMode: BUSINESS_MODE_IDS.includes(values.business_mode) ? values.business_mode : null,
+      customCapabilities,
     };
   });
   router.secure("settings:setBusinessProfile", "settings:edit", (payload) => {
-    assertExactKeys(payload, ["businessType", "customStockUnit"]);
+    assertExactKeys(payload, ["businessType", "customStockUnit", "businessMode", "customCapabilities"]);
+    const customCapabilities = readArray(payload.customCapabilities ?? [], "customCapabilities", { max: CAPABILITY_IDS.length });
+    for (const flag of customCapabilities) {
+      if (!CAPABILITY_IDS.includes(flag)) throw new SecurityError("INVALID_PAYLOAD", `Unknown capability: ${flag}`);
+    }
     return {
       businessType: readEnum(payload.businessType, "businessType", BUSINESS_TYPES),
       customStockUnit: readString(payload.customStockUnit || "", "customStockUnit", { max: 64 }),
+      businessMode: readEnum(payload.businessMode, "businessMode", BUSINESS_MODE_IDS),
+      customCapabilities,
     };
   }, async ({ payload }) => {
     const sql = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP";
     await db.transaction([
       { sql, params: ["business_type", payload.businessType] },
       { sql, params: ["custom_stock_unit", payload.customStockUnit] },
+      { sql, params: ["business_mode", payload.businessMode] },
+      { sql, params: ["business_mode_custom", JSON.stringify(payload.customCapabilities)] },
     ]);
     return { success: true };
   });
@@ -205,6 +226,17 @@ function registerApplicationIpc({
       category: readString(payload.category || "", "category", { max: 160 }),
     };
   }, ({ payload, session }) => searchProducts(db, { ...payload, store_id: session.storeId }));
+  router.secure("products:getFilterChips", "pos:use", emptyPayload, async ({ session }) => {
+    const categories = await db.all(
+      "SELECT DISTINCT TRIM(category) AS name FROM products WHERE store_id=? AND category IS NOT NULL AND TRIM(category)<>'' ORDER BY name COLLATE NOCASE",
+      [session.storeId],
+    );
+    const brands = await db.all(
+      "SELECT DISTINCT TRIM(name) AS name FROM brands WHERE store_id=? AND name IS NOT NULL AND TRIM(name)<>'' ORDER BY name COLLATE NOCASE",
+      [session.storeId],
+    );
+    return { categories: categories.map((r) => r.name), brands: brands.map((r) => r.name) };
+  });
   router.secure("products:getBySku", "pos:use", (payload) => {
     assertExactKeys(payload, ["sku"]);
     return { sku: readString(payload.sku, "sku", { min: 1, max: 80 }) };
@@ -232,12 +264,13 @@ function registerApplicationIpc({
     const { product, rolls } = payload;
     const prior = await db.get("SELECT * FROM products WHERE id=? AND store_id=?", [product.id, session.storeId]);
     const ops = [{
-      sql: `INSERT INTO products (id, store_id, name, description, sku, brand_id, price, wholesale_price, cost_price, image, stock, unit, meters_per_unit, hsn_code, tax_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, sku=excluded.sku, brand_id=excluded.brand_id,
+      sql: `INSERT INTO products (id, store_id, name, description, sku, brand_id, category, price, wholesale_price, cost_price, image, stock, unit, meters_per_unit, hsn_code, tax_rate, track_stock, price_minor, wholesale_price_minor, cost_price_minor)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, sku=excluded.sku, brand_id=excluded.brand_id, category=excluded.category,
             price=excluded.price, wholesale_price=excluded.wholesale_price, cost_price=excluded.cost_price, image=excluded.image,
-            stock=excluded.stock, unit=excluded.unit, meters_per_unit=excluded.meters_per_unit, hsn_code=excluded.hsn_code, tax_rate=excluded.tax_rate`,
-      params: [product.id, session.storeId, product.name, product.description, product.sku, product.brand_id, product.price, product.wholesale_price, product.cost_price, product.image, product.stock, product.unit, product.meters_per_unit, product.hsn_code, product.tax_rate],
+            stock=excluded.stock, unit=excluded.unit, meters_per_unit=excluded.meters_per_unit, hsn_code=excluded.hsn_code, tax_rate=excluded.tax_rate, track_stock=excluded.track_stock,
+            price_minor=excluded.price_minor, wholesale_price_minor=excluded.wholesale_price_minor, cost_price_minor=excluded.cost_price_minor`,
+      params: [product.id, session.storeId, product.name, product.description, product.sku, product.brand_id, product.category, product.price, product.wholesale_price, product.cost_price, product.image, product.stock, product.unit, product.meters_per_unit, product.hsn_code, product.tax_rate, product.track_stock, Math.round(product.price * 100), Math.round(product.wholesale_price * 100), Math.round(product.cost_price * 100)],
     }, { sql: "DELETE FROM rolls WHERE product_id=? AND store_id=?", params: [product.id, session.storeId] }];
     for (const roll of rolls) ops.push({ sql: "INSERT INTO rolls (id, store_id, product_id, roll_number, initial_length, current_length, unit) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [roll.id, session.storeId, product.id, roll.roll_number, roll.initial_length, roll.current_length, roll.unit] });
     await db.transaction(ops);
@@ -256,11 +289,12 @@ function registerApplicationIpc({
   router.secure("products:bulkImport", "inventory:manage", (payload) => {
     assertExactKeys(payload, ["products"]);
     return { products: readArray(payload.products, "products", { min: 1, max: 2_000 }).map((product) => {
-      assertExactKeys(product, ["name", "sku", "brand", "price", "wholesalePrice", "costPrice", "stock", "unit", "metersPerUnit", "description"], "import product");
+      assertExactKeys(product, ["name", "sku", "brand", "category", "price", "wholesalePrice", "costPrice", "stock", "unit", "metersPerUnit", "description", "image", "trackStock"], "import product");
       return {
         name: readString(product.name, "product.name", { min: 1, max: 160 }), sku: optionalString(product.sku, "product.sku", 80), brand: optionalString(product.brand, "product.brand", 160),
         price: readNumber(product.price, "product.price", { min: 0 }), wholesalePrice: readNumber(product.wholesalePrice, "product.wholesalePrice", { min: 0 }), costPrice: readNumber(product.costPrice, "product.costPrice", { min: 0 }),
-        stock: readNumber(product.stock, "product.stock", { min: 0 }), unit: readString(product.unit || "item", "product.unit", { min: 1, max: 64 }), metersPerUnit: readNumber(product.metersPerUnit || 1, "product.metersPerUnit", { min: 0.000001 }), description: optionalString(product.description, "product.description", 2_000),
+        stock: readNumber(product.stock, "product.stock", { min: 0 }), unit: readString(product.unit || "item", "product.unit", { min: 1, max: 64 }), metersPerUnit: readNumber(product.metersPerUnit || 1, "product.metersPerUnit", { min: 0.000001 }), description: optionalString(product.description, "product.description", 2_000), image: optionalString(product.image, "product.image", 2_000), category: optionalString(product.category, "product.category", 120),
+        trackStock: readBoolean(product.trackStock ?? true, "product.trackStock"),
       };
     }) };
   }, async ({ payload, session }) => {
@@ -273,7 +307,7 @@ function registerApplicationIpc({
       }
       const productId = crypto.randomUUID();
       await db.transaction([
-        { sql: "INSERT INTO products (id, store_id, name, sku, brand_id, price, wholesale_price, cost_price, stock, unit, meters_per_unit, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params: [productId, session.storeId, input.name, input.sku || `SKU-${productId.slice(0, 8).toUpperCase()}`, brandId, input.price, input.wholesalePrice, input.costPrice, input.stock, input.unit, input.metersPerUnit, input.description] },
+        { sql: "INSERT INTO products (id, store_id, name, sku, brand_id, category, price, wholesale_price, cost_price, stock, unit, meters_per_unit, description, image, track_stock, price_minor,wholesale_price_minor,cost_price_minor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params: [productId, session.storeId, input.name, input.sku || `SKU-${productId.slice(0, 8).toUpperCase()}`, brandId, input.category, input.price, input.wholesalePrice, input.costPrice, input.stock, input.unit, input.metersPerUnit, input.description, input.image, input.trackStock ? 1 : 0, Math.round(input.price * 100), Math.round(input.wholesalePrice * 100), Math.round(input.costPrice * 100)] },
         ...(input.stock > 0 ? [{ sql: "INSERT INTO inventory_logs (id, store_id, product_id, action_type, quantity, previous_stock, current_stock, reason, staff_id) VALUES (?, ?, ?, 'adjustment', ?, 0, ?, 'Bulk Import', ?)", params: [crypto.randomUUID(), session.storeId, productId, input.stock, input.stock, session.id] }] : []),
       ]);
       await queueOperation(db, session.storeId, "PRODUCT_UPSERT", productId, { ...input, id: productId, brand_id: brandId });
@@ -329,33 +363,26 @@ function registerApplicationIpc({
   });
   router.secure("orders:getReturns", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, ({ payload, session }) => db.all("SELECT * FROM returns WHERE order_id=? AND store_id=? ORDER BY created_at DESC", [payload.orderId, session.storeId]));
   router.secure("orders:create", "pos:use", (payload) => {
-    assertExactKeys(payload, ["id", "customer_id", "customer_name", "subtotal", "discount", "tax", "total", "payment_method", "store_credit_used", "status", "original_order_id", "returned_items_json", "items"]);
+    assertExactKeys(payload, ["requestId", "orderId", "customerId", "customerName", "paymentMethod", "discountType", "discountValue", "taxEnabled", "storeCreditUsed", "items"]);
     return {
-      id: payload.id ? id(payload.id) : crypto.randomUUID(), customer_id: payload.customer_id ? id(payload.customer_id, "customer_id") : null, customer_name: optionalString(payload.customer_name, "customer_name", 160),
-      subtotal: readNumber(payload.subtotal ?? 0, "subtotal", { min: 0 }), discount: readNumber(payload.discount ?? 0, "discount", { min: 0 }), tax: readNumber(payload.tax ?? 0, "tax", { min: 0 }), total: readNumber(payload.total ?? 0, "total", { min: 0 }),
-      payment_method: readEnum(payload.payment_method || "cash", "payment_method", ["cash", "card", "bank", "credit", "mixed", "upi", "exchange"]), store_credit_used: readNumber(payload.store_credit_used ?? 0, "store_credit_used", { min: 0 }), status: readEnum(payload.status || "completed", "status", ["completed", "pending"]),
-      original_order_id: payload.original_order_id ? id(payload.original_order_id, "original_order_id") : null, returned_items_json: optionalString(payload.returned_items_json, "returned_items_json", 100_000), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem),
+      requestId: id(payload.requestId, "requestId"), orderId: id(payload.orderId, "orderId"), customerId: payload.customerId ? id(payload.customerId, "customerId") : null, customerName: optionalString(payload.customerName, "customerName", 160),
+      paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi"]), discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }),
+      taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled"), storeCreditUsed: readNumber(payload.storeCreditUsed ?? 0, "storeCreditUsed", { min: 0 }), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem),
     };
   }, async ({ payload, session }) => {
-    const orderData = { ...payload, store_id: session.storeId, staff_id: session.id, items: payload.items.map((item) => ({ ...item, product_id: item.productId, price_type: item.priceType })) };
-    const result = await createOrder(db, orderData); await queueOperation(db, session.storeId, "ORDER_CREATE", result.id, { ...orderData, id: result.id }); return result;
+    return createOrder(db, { ...payload, storeId: session.storeId, staffId: session.id });
   });
   router.secure("returns:create", "returns:process", (payload) => {
-    assertExactKeys(payload, ["orderId", "value", "items", "status"]);
-    return { orderId: id(payload.orderId, "orderId"), value: readNumber(payload.value, "value", { min: 0 }), status: readEnum(payload.status || "completed", "status", ["completed"]), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem) };
+    assertExactKeys(payload, ["requestId", "returnId", "orderId", "balanceOutcome", "items"]);
+    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), orderId: id(payload.orderId, "orderId"), balanceOutcome: readEnum(payload.balanceOutcome || "cash_refund", "balanceOutcome", ["cash_refund", "store_credit"]), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem) };
   }, async ({ payload, session }) => {
-    const returnId = crypto.randomUUID(); const result = await recordReturn(db, { ...payload, id: returnId, storeId: session.storeId });
-    await queueOperation(db, session.storeId, "ORDER_RETURN", returnId, { id: returnId, order_id: payload.orderId, return_value: result.value, items: payload.items, status: payload.status });
-    for (const inventoryLog of result.inventoryLogs || []) await queueOperation(db, session.storeId, "INVENTORY_ADJUST", inventoryLog.id, inventoryLog);
-    await queueOperation(db, session.storeId, "ORDER_UPDATE", payload.orderId, { id: payload.orderId, status: "returned" }); return result;
+    return recordReturn(db, { ...payload, storeId: session.storeId, staffId: session.id });
   });
   router.secure("exchanges:finalize", "returns:process", (payload) => {
-    assertExactKeys(payload, ["replacementOrderId", "originalOrderId", "customerId", "customerName", "returnedItems", "returnCredit", "replacementItems", "paymentMethod", "storeCreditUsed", "staffId", "balanceOutcome"]);
-    return { replacementOrderId: payload.replacementOrderId ? id(payload.replacementOrderId, "replacementOrderId") : crypto.randomUUID(), originalOrderId: id(payload.originalOrderId, "originalOrderId"), customerId: payload.customerId ? id(payload.customerId, "customerId") : null, customerName: optionalString(payload.customerName, "customerName", 160), returnedItems: readArray(payload.returnedItems, "returnedItems", { min: 1, max: 500 }).map(validateOrderItem), replacementItems: readArray(payload.replacementItems, "replacementItems", { min: 1, max: 500 }).map(validateOrderItem), paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi", "exchange"]), balanceOutcome: readEnum(payload.balanceOutcome || "none", "balanceOutcome", ["none", "cash_refund", "store_credit", "extra_paid"]) };
+    assertExactKeys(payload, ["requestId", "returnId", "replacementOrderId", "originalOrderId", "returnedItems", "replacementItems", "paymentMethod", "balanceOutcome", "discountType", "discountValue", "taxEnabled"]);
+    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), replacementOrderId: id(payload.replacementOrderId, "replacementOrderId"), originalOrderId: id(payload.originalOrderId, "originalOrderId"), returnedItems: readArray(payload.returnedItems, "returnedItems", { min: 1, max: 500 }).map(validateOrderItem), replacementItems: readArray(payload.replacementItems, "replacementItems", { min: 1, max: 500 }).map(validateOrderItem), paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi", "exchange"]), balanceOutcome: readEnum(payload.balanceOutcome || "none", "balanceOutcome", ["none", "cash_refund", "store_credit", "extra_paid"]), discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }), taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled") };
   }, async ({ payload, session }) => {
-    const result = await finalizeExchange(db, { ...payload, storeId: session.storeId, staffId: session.id, returnedItems: payload.returnedItems.map((item) => ({ ...item, productId: item.productId })), replacementItems: payload.replacementItems.map((item) => ({ ...item, productId: item.productId, priceType: item.priceType })) });
-    if (result.success) { await queueOperation(db, session.storeId, "ORDER_RETURN", result.returnId, { ...result, order_id: payload.originalOrderId }); await queueOperation(db, session.storeId, "ORDER_CREATE", result.replacementOrderId, { ...payload, id: result.replacementOrderId }); for (const inventoryLog of result.inventoryLogs || []) await queueOperation(db, session.storeId, "INVENTORY_ADJUST", inventoryLog.id, inventoryLog); }
-    return result;
+    return finalizeExchange(db, { ...payload, storeId: session.storeId, staffId: session.id });
   });
 
   router.secure("inventory:adjustStock", "inventory:manage", (payload) => { assertExactKeys(payload, ["productId", "adjustment", "reason"]); return { productId: id(payload.productId, "productId"), adjustment: readNumber(payload.adjustment, "adjustment", { min: -1_000_000, max: 1_000_000 }), reason: optionalString(payload.reason, "reason", 500) }; }, async ({ payload, session }) => {
@@ -393,8 +420,47 @@ function registerApplicationIpc({
   router.secure("staff:delete", "staff:manage", (payload) => { assertExactKeys(payload, ["id"]); return { id: id(payload.id) }; }, async ({ payload, session }) => { if (payload.id === session.id) return { success: false, error: "You cannot delete your own account." }; await db.run("DELETE FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]); return { success: true }; });
 
   router.secure("database:clear", "database:manage", (payload) => { assertExactKeys(payload, ["type"]); return { type: readEnum(payload.type, "type", CLEAR_TYPES) }; }, ({ payload, session }) => clearData(db, payload.type, session.storeId));
-  router.secure("database:backup", "database:manage", emptyPayload, async () => { const result = await dialog.showSaveDialog({ title: "Backup Database", defaultPath: `inventoriman_backup_${new Date().toISOString().slice(0, 10)}.db`, filters: [{ name: "SQLite Database", extensions: ["db"] }] }); if (result.canceled || !result.filePath) return { success: false }; await db.backup(result.filePath); return { success: true, path: result.filePath }; });
-  router.secure("database:restore", "database:manage", emptyPayload, async () => { const result = await dialog.showOpenDialog({ title: "Restore Database", filters: [{ name: "SQLite Database", extensions: ["db"] }], properties: ["openFile"] }); if (result.canceled || result.filePaths.length !== 1) return { success: false }; const choice = dialog.showMessageBoxSync({ type: "warning", buttons: ["Cancel", "Restore and Restart"], defaultId: 0, title: "Confirm Restore", message: "Restoring will overwrite the current database and restart the application. All unsynced changes will be lost." }); if (choice !== 1) return { success: false }; await db.close(); fs.copyFileSync(result.filePaths[0], path.join(app.getPath("userData"), "inventoriman.db")); app.relaunch(); app.exit(0); return { success: true }; });
+  router.secure("database:backup", "database:manage", (payload) => { assertExactKeys(payload || {}, ["password"]); return { password: readString(payload?.password || "", "password", { min: 8, max: 256 }) }; }, async ({ payload }) => {
+    const result = await dialog.showSaveDialog({ title: "Create Encrypted Backup", defaultPath: `inventoriman_backup_${new Date().toISOString().slice(0, 10)}.imbackup`, filters: [{ name: "InventoriMan Encrypted Backup", extensions: ["imbackup"] }] });
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    const tmpPath = path.join(os.tmpdir(), `inventoriman-backup-${Date.now()}.db`);
+    try {
+      await db.backup(tmpPath);
+      encryptBackup(tmpPath, result.filePath, payload.password);
+      await db.run("INSERT INTO settings (key, value) VALUES ('last_backup_at', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP", [new Date().toISOString()]);
+      log.info(`Encrypted backup created at ${result.filePath}`);
+      return { success: true, path: result.filePath };
+    } catch (err) {
+      log.error("Backup failed:", err);
+      return { success: false, error: err instanceof BackupError ? err.message : "Backup failed. Please try again." };
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+    }
+  });
+  router.secure("database:restore", "database:manage", (payload) => { assertExactKeys(payload || {}, ["password"]); return { password: readString(payload?.password || "", "password", { min: 8, max: 256 }) }; }, async ({ payload }) => {
+    const picked = await dialog.showOpenDialog({ title: "Restore Encrypted Backup", filters: [{ name: "InventoriMan Encrypted Backup", extensions: ["imbackup"] }], properties: ["openFile"] });
+    if (picked.canceled || picked.filePaths.length !== 1) return { success: false, canceled: true };
+    const tmpPath = path.join(os.tmpdir(), `inventoriman-restore-${Date.now()}.db`);
+    try {
+      decryptBackup(picked.filePaths[0], tmpPath, payload.password);
+    } catch (err) {
+      log.warn("Restore decrypt failed:", err.code);
+      return { success: false, error: err instanceof BackupError ? err.message : "Could not read the backup file." };
+    }
+    const validation = validateRestoredDb(tmpPath);
+    if (!validation.ok) {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      log.warn("Restore validation failed:", validation.error);
+      return { success: false, error: validation.error };
+    }
+    const choice = dialog.showMessageBoxSync({ type: "warning", buttons: ["Cancel", "Restore and Restart"], defaultId: 0, title: "Confirm Restore", message: "Backup verified successfully. Restoring will overwrite the current database and restart the application. All unsynced changes will be lost." });
+    if (choice !== 1) { try { fs.unlinkSync(tmpPath); } catch { /* ignore */ } return { success: false, canceled: true }; }
+    await db.close();
+    fs.copyFileSync(tmpPath, path.join(app.getPath("userData"), "inventoriman.db"));
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    app.relaunch(); app.exit(0);
+    return { success: true };
+  });
 
   router.public("license:getStatus", emptyPayload, () => getLicenseStatus());
   router.secure("license:activate", "license:manage", (payload) => { assertExactKeys(payload, ["key"]); return { key: readString(payload.key, "key", { min: 4, max: 256 }) }; }, async ({ payload }) => { const result = await activateLicense(payload.key); if (result.success) log.info("License activated"); else log.warn("License activation failed:", result.error); return result; });

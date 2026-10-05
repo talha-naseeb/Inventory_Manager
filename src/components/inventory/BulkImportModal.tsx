@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { X, Upload, FileText, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "../ui/Button";
 import { dbService } from "../../services/database";
+import { useBusinessMode } from "../../hooks/useBusinessMode";
 import { cn } from "../../lib/utils";
 
 interface BulkImportModalProps {
@@ -15,6 +16,8 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<any[]>([]);
+  const { hasCapability } = useBusinessMode();
+  // Meters-per-unit only matters for fabric modes — hide it from the template otherwise.
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
@@ -114,6 +117,11 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
           unit: product.unit || "item",
           metersPerUnit: parseFloat(product["meters per unit"] || product.multiplier || "1.0") || 1,
           description: product.description || "",
+          image: product.image || "",
+          category: product.category || "",
+          // Menu-product CSVs carry no Stock column: those dishes are made to order
+          // and must never be stock-blocked at checkout.
+          trackStock: headers.includes("stock") || headers.includes("quantity"),
         }));
         if (importRows.length === 0) throw new Error("No valid products were found in the CSV file");
         await dbService.bulkImportProducts(importRows);
@@ -130,16 +138,21 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
     reader.readAsText(file);
   };
   const downloadTemplate = () => {
-    const headers = "Name,SKU,Brand,Retail Price,Wholesale Price,Cost Price,Stock,Unit,Meters Per Unit,Description\n";
-    const samples = [
-      "Wash n Wear Navy,WNW-001,Generic,3500,2800,2200,100,meter,4.0,Premium Navy Blue Fabric",
-      "Cotton Latha White,LAT-002,Gul Ahmed,4200,3400,2800,50,meter,4.5,Classic White Cotton Latha",
-      "Grace Designer Suit,GDS-003,Grace,5500,4500,3800,30,item,1.0,Men Designer Suit Piece",
-      "Boski 8 Pounds,BSK-004,Local,8500,7200,6500,20,item,1.0,Traditional Silk Boski",
-      "Karandi Winter,KR-005,Khaadi,2800,2200,1800,80,meter,4.0,Warm Winter Karandi Fabric",
-    ].join("\n");
+    const includeMeters = hasCapability("fabric_measurement");
+    const headerCols = [
+      "Name", "SKU", "Brand", "Category", "Retail Price", "Wholesale Price", "Cost Price",
+      "Stock", "Unit", ...(includeMeters ? ["Meters Per Unit"] : []), "Description", "Image",
+    ];
+    const sampleRows: string[][] = [
+      ["Wash n Wear Navy", "WNW-001", "Generic", "Wash n Wear", "3500", "2800", "2200", "100", "meter", ...(includeMeters ? ["4.0"] : []), "Premium Navy Blue Fabric", "https://picsum.photos/seed/inventoriman-fabric-navy/400/300"],
+      ["Cotton Latha White", "LAT-002", "Gul Ahmed", "Cotton", "4200", "3400", "2800", "50", "meter", ...(includeMeters ? ["4.5"] : []), "Classic White Cotton Latha", "https://picsum.photos/seed/inventoriman-fabric-white/400/300"],
+      ["Grace Designer Suit", "GDS-003", "Grace", "Suits", "5500", "4500", "3800", "30", "item", ...(includeMeters ? ["1.0"] : []), "Men Designer Suit Piece", "https://picsum.photos/seed/inventoriman-suit/400/300"],
+      ["Boski 8 Pounds", "BSK-004", "Local", "Boski", "8500", "7200", "6500", "20", "item", ...(includeMeters ? ["1.0"] : []), "Traditional Silk Boski", "https://picsum.photos/seed/inventoriman-boski/400/300"],
+      ["Karandi Winter", "KR-005", "Khaadi", "Karandi", "2800", "2200", "1800", "80", "meter", ...(includeMeters ? ["4.0"] : []), "Warm Winter Karandi Fabric", "https://picsum.photos/seed/inventoriman-karandi/400/300"],
+    ];
+    const csv = [headerCols.join(","), ...sampleRows.map((row) => row.join(","))].join("\n");
 
-    const blob = new Blob([headers + samples], { type: "text/csv" });
+    const blob = new Blob([csv], { type: "text/csv" });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.setAttribute("hidden", "");
@@ -260,7 +273,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({ isOpen, onClos
                   </button>
                 </div>
                 <p className='text-[10px] text-slate-500 leading-normal'>
-                  Ensure headers match: <code className='text-primary font-bold'>Name, SKU, Brand, Retail Price, Wholesale Price, Stock, Unit</code>.
+                  Ensure headers match: <code className='text-primary font-bold'>Name, SKU, Brand, Retail Price, Wholesale Price, Stock, Unit, Image</code>. Brand becomes the category chip in POS.
                 </p>
               </div>
             </div>

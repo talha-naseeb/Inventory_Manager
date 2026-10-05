@@ -13,8 +13,8 @@ async function searchProducts(db, { search = "", category = "All", store_id = "d
   }
 
   if (category && category !== "All") {
-    sql += " AND b.name = ?";
-    params.push(category);
+    sql += " AND (p.category = ? OR b.name = ?)";
+    params.push(category, category);
   }
 
   sql += " ORDER BY p.name ASC LIMIT 200";

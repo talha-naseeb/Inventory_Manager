@@ -43,6 +43,22 @@ body {
   min-height: 100vh;
 }
 
+/* ── Smooth light/dark theme transitions ───────────────────────────
+   ThemeProvider adds `theme-animating` to <html> for ~500ms around every
+   theme switch. While present, all color-related property changes
+   cross-fade instead of snapping — this covers every `dark:` variant and
+   every isDarkMode ternary, even on elements without their own
+   `transition-colors` class. Removed automatically afterwards so normal
+   transitions/animations are unaffected. */
+html.theme-animating *,
+html.theme-animating *::before,
+html.theme-animating *::after {
+  transition-property: background-color, border-color, color, fill, stroke, box-shadow, outline-color !important;
+  transition-duration: 0.45s !important;
+  transition-timing-function: ease !important;
+  transition-delay: 0s !important;
+}
+
 /* ── Receipt Print (80mm Thermal) ── */
 @media print {
   body * {

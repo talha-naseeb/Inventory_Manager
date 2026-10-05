@@ -33,6 +33,21 @@ interface ThemeState {
   resetTheme: () => void;
 }
 
+/**
+ * Runs a theme switch inside a short window where every color-related
+ * property cross-fades instead of snapping (see the `theme-animating`
+ * rule in index.css). The forced reflow registers the CSS transition
+ * BEFORE any colors change, so both `isDarkMode` ternary swaps and the
+ * `dark:` variant flip animate smoothly, light→dark and dark→light.
+ */
+function withThemeTransition(switchTheme: () => void) {
+  const root = document.documentElement;
+  root.classList.add("theme-animating");
+  void root.offsetWidth; // force reflow: lock in "before" styles + transition
+  switchTheme();
+  window.setTimeout(() => root.classList.remove("theme-animating"), 600);
+}
+
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set) => ({
@@ -57,13 +72,15 @@ export const useThemeStore = create<ThemeState>()(
         footerMessage: "Thank you for shopping with us!",
         logo: undefined,
       },
-      toggleDarkMode: () => set((state) => ({ isDarkMode: !state.isDarkMode })),
+      toggleDarkMode: () =>
+        withThemeTransition(() => set((state) => ({ isDarkMode: !state.isDarkMode }))),
       setPrimaryColor: (color) => set({ primaryColor: color }),
       setAccentColor: (color) => set({ accentColor: color }),
       setSidebarColor: (color) => set({ sidebarColor: color }),
       setBusinessDetails: (details) => set({ businessDetails: details }),
       resetTheme: () =>
-        set({
+        withThemeTransition(() =>
+          set({
           isDarkMode: false,
           primaryColor: "#2563eb",
           accentColor: "#f59e0b",
@@ -85,7 +102,8 @@ export const useThemeStore = create<ThemeState>()(
             footerMessage: "Thank you for shopping with us!",
             logo: undefined,
           },
-        }),
+          }),
+        ),
     }),
     {
       name: "theme-storage",

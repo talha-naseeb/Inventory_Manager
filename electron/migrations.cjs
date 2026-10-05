@@ -430,6 +430,99 @@ async function runMigrations(db) {
           await db.run("UPDATE staff SET requires_pin_setup = COALESCE(requires_pin_setup, 0) WHERE id = ?", [owner.id]);
         }
       }
+    },
+    {
+      name: "014_pos_transaction_integrity",
+      up: async (db) => {
+        for (const [column, definition] of [
+          ["return_value", "REAL DEFAULT 0"], ["items_json", "TEXT"], ["status", "TEXT DEFAULT 'completed'"],
+          ["amount_due", "REAL DEFAULT 0"], ["remaining_balance", "REAL DEFAULT 0"],
+        ]) await ensureColumn(db, "returns", column, definition);
+
+        for (const [table, columns] of Object.entries({
+          products: [
+            ["price_minor", "INTEGER DEFAULT 0"],
+            ["wholesale_price_minor", "INTEGER DEFAULT 0"],
+            ["cost_price_minor", "INTEGER DEFAULT 0"],
+          ],
+          orders: [
+            ["subtotal_minor", "INTEGER DEFAULT 0"],
+            ["discount_minor", "INTEGER DEFAULT 0"],
+            ["tax_minor", "INTEGER DEFAULT 0"],
+            ["total_minor", "INTEGER DEFAULT 0"],
+            ["store_credit_used_minor", "INTEGER DEFAULT 0"],
+          ],
+          order_items: [
+            ["price_minor", "INTEGER DEFAULT 0"],
+            ["total_minor", "INTEGER DEFAULT 0"],
+            ["tax_amount_minor", "INTEGER DEFAULT 0"],
+          ],
+          returns: [
+            ["return_value_minor", "INTEGER DEFAULT 0"],
+            ["amount_due_minor", "INTEGER DEFAULT 0"],
+            ["remaining_balance_minor", "INTEGER DEFAULT 0"],
+          ],
+          customers: [["store_credit_balance_minor", "INTEGER DEFAULT 0"]],
+          customer_credit_logs: [
+            ["amount_minor", "INTEGER DEFAULT 0"],
+            ["balance_after_minor", "INTEGER DEFAULT 0"],
+          ],
+        })) {
+          for (const [column, definition] of columns) await ensureColumn(db, table, column, definition);
+        }
+
+        await db.run("UPDATE products SET price_minor=ROUND(COALESCE(price,0)*100), wholesale_price_minor=ROUND(COALESCE(wholesale_price,0)*100), cost_price_minor=ROUND(COALESCE(cost_price,0)*100)");
+        await db.run("UPDATE orders SET subtotal_minor=ROUND(COALESCE(subtotal,0)*100), discount_minor=ROUND(COALESCE(discount,0)*100), tax_minor=ROUND(COALESCE(tax,0)*100), total_minor=ROUND(COALESCE(total,0)*100), store_credit_used_minor=ROUND(COALESCE(store_credit_used,0)*100)");
+        await db.run("UPDATE order_items SET price_minor=ROUND(COALESCE(price,0)*100), total_minor=ROUND(COALESCE(total,0)*100), tax_amount_minor=ROUND(COALESCE(tax_amount,0)*100)");
+        await db.run("UPDATE returns SET return_value_minor=ROUND(COALESCE(return_value,0)*100), amount_due_minor=ROUND(COALESCE(amount_due,0)*100), remaining_balance_minor=ROUND(COALESCE(remaining_balance,0)*100)");
+        await db.run("UPDATE customers SET store_credit_balance_minor=ROUND(COALESCE(store_credit_balance,0)*100)");
+        await db.run("UPDATE customer_credit_logs SET amount_minor=ROUND(COALESCE(amount,0)*100), balance_after_minor=ROUND(COALESCE(balance_after,0)*100)");
+
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS transaction_requests (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (store_id, request_id, operation)
+          )
+        `);
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS audit_logs (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL,
+            staff_id TEXT,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            details_json TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        await db.run("CREATE INDEX IF NOT EXISTS idx_transaction_requests_lookup ON transaction_requests(store_id, request_id, operation)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_audit_logs_store_created ON audit_logs(store_id, created_at DESC)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_returns_order_store ON returns(order_id, store_id)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_order_items_order_store ON order_items(order_id, store_id)");
+      }
+    },
+    {
+      name: "015_product_category",
+      up: async (db) => {
+        await ensureColumn(db, "products", "category", "TEXT");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_products_category ON products(store_id, category)");
+      }
+    },
+    {
+      name: "016_track_stock",
+      up: async (db) => {
+        await ensureColumn(db, "products", "track_stock", "INTEGER NOT NULL DEFAULT 1");
+        // Menu dishes (products with a menu category) are made to order and never stock-blocked.
+        // Inventory ingredients/raw materials keep track_stock=1.
+        await db.run("UPDATE products SET track_stock=0 WHERE category IS NOT NULL AND TRIM(category)<>''");
+      }
     }
   ];
 

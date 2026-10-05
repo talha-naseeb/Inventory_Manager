@@ -1,7 +1,7 @@
 # InventoriMan Remediation and Delivery Plan
 
 **Created:** 2026-08-18  
-**Status:** Phase 1 complete; Phase 2 authorized but not started
+**Status:** Phase 1 complete; Phase 2 in progress
 **Current authorized phase:** Phase 2 — POS, payments, returns, exchanges, and stock integrity
 
 ## Purpose
@@ -102,7 +102,7 @@ Only update a phase to `Complete` after automated testing and explicit manual ap
 |---|---|---|---|---|
 | Phase 0 — Stabilization | Complete | Passed — 37/37 tests and Electron smoke (2026-08-18) | Passed (2026-08-18) | Approved (2026-08-18) |
 | Phase 1 — Security boundary | Complete | Passed — 50/50 tests, build, security checks, Electron smoke (2026-08-18) | Passed (2026-08-18) | Approved (2026-08-18) |
-| Phase 2 — POS integrity | Authorized — not started | Pending | Pending | Pending |
+| Phase 2 — POS integrity | In progress — architecture and test design | Pending | Pending | Pending |
 | Phase 3 — Inventory and procurement | Blocked by Phase 2 | Pending | Pending | Pending |
 | Phase 4 — Database reliability | Blocked by Phase 3 | Pending | Pending | Pending |
 | Phase 5 — Cloud synchronization | Blocked by Phase 4 | Pending | Pending | Pending |

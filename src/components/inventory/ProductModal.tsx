@@ -8,6 +8,7 @@ import { dbService } from "../../services/database";
 import { cn } from "../../lib/utils";
 import type { Product } from "../../types";
 import { useBusinessProfile } from "../../hooks/useBusinessProfile";
+import { useBusinessMode } from "../../hooks/useBusinessMode";
 import { useThemeStore } from "../../store/useThemeStore";
 
 interface ProductModalProps {
@@ -23,6 +24,7 @@ interface FormData {
   description: string;
   sku: string;
   brand_id: string;
+  category: string;
   price: string;
   wholesale_price: string;
   cost_price: string;
@@ -32,6 +34,7 @@ interface FormData {
   meters_per_unit: string;
   hsn_code: string;
   tax_rate: string;
+  track_stock: boolean;
 }
 
 const initialForm: FormData = {
@@ -39,6 +42,7 @@ const initialForm: FormData = {
   description: "",
   sku: "",
   brand_id: "",
+  category: "",
   price: "",
   wholesale_price: "",
   cost_price: "",
@@ -48,10 +52,13 @@ const initialForm: FormData = {
   meters_per_unit: "1.0",
   hsn_code: "",
   tax_rate: "0",
+  track_stock: true,
 };
 
 export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onSave, product, selectedBrandId }) => {
   const profile = useBusinessProfile();
+  const { hasCapability } = useBusinessMode();
+  const canMeasureFabric = hasCapability("fabric_measurement");
   const { businessDetails } = useThemeStore();
   const fieldId = useId();
   const [formData, setFormData] = useState<FormData>(initialForm);
@@ -64,6 +71,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
   const defaultStockUnit = profile.stockUnit.singular;
   const nameInputId = `${fieldId}-product-name`;
   const skuInputId = `${fieldId}-product-sku`;
+  const categoryInputId = `${fieldId}-product-category`;
   const unitInputId = `${fieldId}-product-unit`;
   const priceInputId = `${fieldId}-product-price`;
   const stockInputId = `${fieldId}-product-stock`;
@@ -71,13 +79,13 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
   const costPriceInputId = `${fieldId}-product-cost-price`;
   const metersPerUnitInputId = `${fieldId}-product-meters-per-unit`;
   const descriptionInputId = `${fieldId}-product-description`;
-  const isRollUnit = (unit: string) => profile.hasRolls && (unit === "meter" || unit === "yard" || unit === defaultStockUnit);
+  const isRollUnit = (unit: string) => canMeasureFabric && (unit === "meter" || unit === "yard" || unit === defaultStockUnit);
   const canManageRolls = isRollUnit(formData.unit);
-  const canConfigureLength = profile.hasRolls && (formData.unit === "suit" || canManageRolls);
+  const canConfigureLength = canMeasureFabric && (formData.unit === "suit" || canManageRolls);
   const unitOptions = [
     { value: defaultStockUnit, label: profile.stockUnitLabel },
     { value: "item", label: "Item / Piece" },
-    ...(profile.hasRolls
+    ...(canMeasureFabric
       ? [
           { value: "meter", label: "Meter" },
           { value: "yard", label: "Yard" },
@@ -94,6 +102,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
           sku: product.sku || "",
           description: product.description || "",
           brand_id: product.brandId || "",
+          category: product.category || "",
           price: product.price?.toString() || "",
           wholesale_price: product.wholesalePrice?.toString() || "",
           cost_price: product.costPrice?.toString() || "",
@@ -103,6 +112,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
           meters_per_unit: (product.meters_per_unit ?? product.metersPerUnit)?.toString() || "1.0",
           hsn_code: product.hsn_code || "",
           tax_rate: product.tax_rate?.toString() || businessDetails.taxRateDefault?.toString() || "0",
+          track_stock: product.track_stock !== 0,
         });
       } else {
         setFormData({
@@ -113,7 +123,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
         });
       }
       setErrors({});
-      if (profile.hasRolls && product) {
+      if (canMeasureFabric && product) {
         dbService
           .getProductRolls(product.id)
           .then((res) => {
@@ -131,7 +141,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
         setRolls([]);
       }
     }
-  }, [isOpen, product, selectedBrandId, defaultStockUnit, profile.hasRolls, businessDetails.taxRateDefault]);
+  }, [isOpen, product, selectedBrandId, defaultStockUnit, canMeasureFabric, businessDetails.taxRateDefault]);
 
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -143,7 +153,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
     if (isNaN(wholesalePrice) || wholesalePrice <= 0) newErrors.wholesale_price = "Wholesale price must be greater than 0";
     const stock = parseFloat(formData.stock);
     if (isNaN(stock) || stock < 0) newErrors.stock = `Stock (${profile.stockUnitLabel}) must be 0 or greater`;
-    if (profile.hasRolls && formData.unit === "suit") {
+    if (canMeasureFabric && formData.unit === "suit") {
       const metersPerUnit = parseFloat(formData.meters_per_unit);
       if (isNaN(metersPerUnit) || metersPerUnit <= 0) newErrors.meters_per_unit = "Meters per suit must be greater than 0";
     }
@@ -161,6 +171,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
         sku: formData.sku.trim(),
         description: formData.description.trim() || null,
         brand_id: formData.brand_id || null,
+        category: formData.category.trim() || null,
         price: parseFloat(formData.price),
         wholesale_price: parseFloat(formData.wholesale_price),
         cost_price: formData.cost_price ? parseFloat(formData.cost_price) : 0,
@@ -170,10 +181,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
         meters_per_unit: parseFloat(formData.meters_per_unit) || 1.0,
         hsn_code: formData.hsn_code.trim() || null,
         tax_rate: parseFloat(formData.tax_rate) || 0,
+        track_stock: formData.track_stock,
       };
 
       const productId = product?.id || crypto.randomUUID();
-      const savedRolls = profile.hasRolls && isRollUnit(productData.unit)
+      const savedRolls = canMeasureFabric && isRollUnit(productData.unit)
         ? rolls.map((roll) => ({
             id: roll.id || crypto.randomUUID(),
             roll_number: roll.roll_number,
@@ -243,6 +255,18 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                   {errors.name && <p className='text-rose-500 text-xs mt-1'>{errors.name}</p>}
                 </div>
 
+                <div>
+                  <label htmlFor={categoryInputId} className='block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2'>Category</label>
+                  <input
+                    id={categoryInputId}
+                    type='text'
+                    value={formData.category}
+                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                    className='w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-900 dark:text-white transition-colors focus:border-primary'
+                    placeholder='e.g. Burgers, Shawarma, Pizza'
+                  />
+                </div>
+
                 <div className='grid grid-cols-2 gap-4'>
                   <div>
                     <label htmlFor={skuInputId} className='block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2'>
@@ -305,13 +329,29 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                       step='any'
                       value={formData.stock}
                       onChange={(e) => setFormData({ ...formData, stock: e.target.value })}
+                      disabled={!formData.track_stock}
                       className={cn(
                         "w-full px-4 py-2.5 rounded-xl border bg-white dark:bg-dark-bg text-slate-900 dark:text-white transition-colors",
                         errors.stock ? "border-rose-500" : "border-slate-200 dark:border-dark-border focus:border-primary",
+                        !formData.track_stock && "opacity-50",
                       )}
                       placeholder={profile.placeholders.stock}
                     />
                     {errors.stock && <p className='text-rose-500 text-xs mt-1'>{errors.stock}</p>}
+                    <label className='flex items-start gap-3 mt-3 cursor-pointer select-none'>
+                      <input
+                        type='checkbox'
+                        checked={formData.track_stock}
+                        onChange={(e) => setFormData({ ...formData, track_stock: e.target.checked })}
+                        className='w-5 h-5 mt-0.5 rounded accent-primary shrink-0'
+                      />
+                      <span className='text-sm font-semibold text-slate-700 dark:text-slate-300'>
+                        Track stock
+                        <span className='block text-xs font-normal text-slate-500 dark:text-slate-400'>
+                          Off for made-to-order dishes — they never block checkout.
+                        </span>
+                      </span>
+                    </label>
                   </div>
                 </div>
 

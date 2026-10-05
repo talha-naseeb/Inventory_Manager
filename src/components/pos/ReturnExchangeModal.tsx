@@ -85,10 +85,11 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
 
       const { dbService } = await import("../../services/database");
       const result = await dbService.recordReturn({
+        requestId: crypto.randomUUID(),
+        returnId: crypto.randomUUID(),
         orderId: order.id,
-        value,
+        balanceOutcome: "cash_refund",
         items: itemsToRecord,
-        status: "completed",
       });
       if (!result?.success) throw new Error(result?.error || "Return failed");
 
