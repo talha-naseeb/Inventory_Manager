@@ -261,10 +261,11 @@ function registerApplicationIpc({
   });
 
   router.secure("products:search", "pos:use", (payload) => {
-    assertExactKeys(payload, ["search", "category"]);
+    assertExactKeys(payload, ["search", "category", "brand"]);
     return {
       search: readString(payload.search || "", "search", { max: 160 }),
       category: readString(payload.category || "", "category", { max: 160 }),
+      brand: readString(payload.brand || "", "brand", { max: 160 }),
     };
   }, ({ payload, session }) => searchProducts(db, { ...payload, store_id: session.storeId }));
   router.secure("products:getFilterChips", "pos:use", emptyPayload, async ({ session }) => {

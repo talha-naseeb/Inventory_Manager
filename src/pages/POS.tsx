@@ -37,6 +37,9 @@ import { dbService } from "../services/database";
 export const POS: React.FC = () => {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [selectedBrand, setSelectedBrand] = useState("All");
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<"name" | "price_asc" | "price_desc" | "stock_desc">("name");
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [wholesaleMode, setWholesaleMode] = useState(false);
   const [initialPaymentMethod, setInitialPaymentMethod] = useState<"cash" | "card" | null>(null);
@@ -110,8 +113,8 @@ export const POS: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchProducts(search, selectedCategory);
-  }, [search, selectedCategory, fetchProducts]);
+    fetchProducts(search, selectedCategory, selectedBrand);
+  }, [search, selectedCategory, selectedBrand, fetchProducts]);
 
   useEffect(() => {
     fetchFilterChips();
@@ -195,13 +198,17 @@ export const POS: React.FC = () => {
     setShowCustomModal(false);
   };
 
-  const chipSource =
-    allCategories.length > 0
-      ? allCategories
-      : allBrands.length > 0
-        ? allBrands
-        : [...new Set(products.map((p) => p.category || p.brand).filter(Boolean))];
-  const chips = ["All", ...chipSource];
+  const categoryChips = ["All", ...(allCategories.length > 0 ? allCategories : [...new Set(products.map((p) => p.category).filter(Boolean))])];
+  const brandOptions = allBrands.length > 0 ? allBrands : [...new Set(products.map((p) => p.brand).filter(Boolean))];
+  const visibleProducts = [...products]
+    .filter((p) => (!inStockOnly ? true : p.track_stock === 0 || Number(p.stock || 0) > 0))
+    .sort((a, b) => {
+      if (sortBy === "price_asc") return (wholesaleMode ? a.wholesalePrice : a.price) - (wholesaleMode ? b.wholesalePrice : b.price);
+      if (sortBy === "price_desc") return (wholesaleMode ? b.wholesalePrice : b.price) - (wholesaleMode ? a.wholesalePrice : a.price);
+      if (sortBy === "stock_desc") return Number(b.stock || 0) - Number(a.stock || 0);
+      return a.name.localeCompare(b.name);
+    });
+  const hasActiveFilters = selectedCategory !== "All" || selectedBrand !== "All" || inStockOnly || sortBy !== "name" || Boolean(search.trim());
   const exchangeTotals = getExchangeTotals();
 
   const handleOpenCheckout = (method: "cash" | "card" | null = null) => {
@@ -336,28 +343,89 @@ export const POS: React.FC = () => {
           </div>
         </div>
 
-        <div className='flex gap-2 overflow-x-auto pb-3 scrollbar-hide'>
-          {chips.map((chip) => (
+        <div className='flex flex-wrap items-center gap-2 pb-2.5'>
+          <div className='flex gap-2 overflow-x-auto scrollbar-hide flex-1 min-w-0 py-0.5'>
+            {categoryChips.map((chip) => (
+              <button
+                key={chip}
+                type='button'
+                onClick={() => setSelectedCategory(chip || "All")}
+                className={cn(
+                  "px-4 py-2 rounded-full text-xs font-bold transition-all whitespace-nowrap border cursor-pointer",
+                  selectedCategory === chip
+                    ? "bg-gradient-to-br from-primary to-primary/75 text-white border-primary shadow-md shadow-primary/25"
+                    : "bg-white dark:bg-dark-surface text-slate-600 dark:text-slate-300 border-slate-200 dark:border-dark-border hover:border-primary/60 hover:text-primary",
+                )}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+          <div className='flex items-center gap-2 shrink-0'>
+            {brandOptions.length > 0 && (
+              <select
+                aria-label='Filter by brand'
+                value={selectedBrand}
+                onChange={(e) => setSelectedBrand(e.target.value)}
+                className='h-9 px-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-surface text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer'
+              >
+                <option value='All'>All Brands</option>
+                {brandOptions.map((b) => (
+                  <option key={b} value={b as string}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label='Sort products'
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className='h-9 px-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-surface text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer'
+            >
+              <option value='name'>Sort: A–Z</option>
+              <option value='price_asc'>Price: Low–High</option>
+              <option value='price_desc'>Price: High–Low</option>
+              <option value='stock_desc'>Stock: High–Low</option>
+            </select>
             <button
-              key={chip}
               type='button'
-              onClick={() => setSelectedCategory(chip || "All")}
+              onClick={() => setInStockOnly((v) => !v)}
               className={cn(
-                "px-5 py-2.5 rounded-full text-sm font-bold transition-all whitespace-nowrap border cursor-pointer",
-                selectedCategory === chip
-                  ? "bg-gradient-to-br from-primary to-primary/75 text-white border-primary shadow-lg shadow-primary/30 scale-[1.04]"
-                  : "bg-white dark:bg-dark-surface text-slate-600 dark:text-slate-300 border-slate-200 dark:border-dark-border hover:border-primary/60 hover:text-primary hover:shadow-md",
+                "h-9 px-3 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer",
+                inStockOnly
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                  : "bg-white dark:bg-dark-surface border-slate-200 dark:border-dark-border text-slate-600 dark:text-slate-300",
               )}
             >
-              {chip}
+              In Stock
             </button>
-          ))}
+            {hasActiveFilters && (
+              <button
+                type='button'
+                onClick={() => {
+                  setSearch("");
+                  setSelectedCategory("All");
+                  setSelectedBrand("All");
+                  setInStockOnly(false);
+                  setSortBy("name");
+                }}
+                className='h-9 px-2.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer'
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
 
         <div className='flex-1 overflow-y-auto pr-2 flex flex-wrap align-content-start content-start gap-4 pb-8 scrollbar-hide'>
-          {products.map((product) => (
-            <ProductCard key={product.id} product={product} wholesaleMode={wholesaleMode} />
-          ))}
+          {visibleProducts.length === 0 ? (
+            <div className='w-full py-16 text-center text-slate-400 text-sm'>No matching suits found. Try clearing filters.</div>
+          ) : (
+            visibleProducts.map((product) => (
+              <ProductCard key={product.id} product={product} wholesaleMode={wholesaleMode} />
+            ))
+          )}
         </div>
       </div>
 

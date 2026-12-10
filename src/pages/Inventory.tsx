@@ -25,6 +25,9 @@ export const Inventory: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [selectedBrandId, setSelectedBrandId] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  const [stockFilter, setStockFilter] = useState<"all" | "in_stock" | "low_stock" | "out_of_stock">("all");
+  const [sortBy, setSortBy] = useState<"newest" | "name" | "price_asc" | "price_desc" | "stock_asc">("newest");
   const [search, setSearch] = useState("");
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
   const [isBrandModalOpen, setIsBrandModalOpen] = useState(false);
@@ -61,6 +64,7 @@ export const Inventory: React.FC = () => {
           sku: p.sku,
           brand: p.brand,
           brandId: p.brand_id,
+          category: p.category,
           price: p.price,
           wholesalePrice: p.wholesale_price,
           costPrice: p.cost_price,
@@ -153,7 +157,24 @@ export const Inventory: React.FC = () => {
   };
 
   const totalProducts = products.length;
-  const filteredProducts = products;
+  const categories = ["All", ...Array.from(new Set(products.map((p) => p.category).filter((c): c is string => Boolean(c))))];
+  const filteredProducts = products
+    .filter((p) => {
+      if (selectedCategory !== "All" && p.category !== selectedCategory) return false;
+      const stock = Number(p.stock || 0);
+      const lowThreshold = Number(p.lowStockAlert ?? 5);
+      if (stockFilter === "in_stock" && stock <= 0) return false;
+      if (stockFilter === "low_stock" && (stock <= 0 || stock > lowThreshold)) return false;
+      if (stockFilter === "out_of_stock" && stock > 0) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortBy === "name") return a.name.localeCompare(b.name);
+      if (sortBy === "price_asc") return a.price - b.price;
+      if (sortBy === "price_desc") return b.price - a.price;
+      if (sortBy === "stock_asc") return Number(a.stock || 0) - Number(b.stock || 0);
+      return 0;
+    });
   const selectedProducts = products.filter(p => selectedProductIds.has(p.id));
 
   return (
@@ -218,7 +239,7 @@ export const Inventory: React.FC = () => {
         {/* Right Panel - Products */}
         <div className='flex-1 flex flex-col overflow-hidden'>
           {/* Search Bar */}
-          <div className='p-4 bg-white dark:bg-dark-surface border-b border-slate-200 dark:border-dark-border flex items-center gap-4'>
+          <div className='p-4 bg-white dark:bg-dark-surface border-b border-slate-200 dark:border-dark-border flex flex-wrap items-center gap-3'>
             <div className='flex-1 relative'>
               <Search className='absolute left-3 top-1/2 -translate-y-1/2 text-slate-400' size={20} />
               <label htmlFor='inventory-search' className='sr-only'>
@@ -226,6 +247,29 @@ export const Inventory: React.FC = () => {
               </label>
               <Input id='inventory-search' type='text' placeholder={`Search ${productPlural} by name or SKU...`} value={search} onChange={(e) => setSearch(e.target.value)} className='pl-10' />
             </div>
+            <select
+              aria-label='Filter by stock status'
+              value={stockFilter}
+              onChange={(e) => setStockFilter(e.target.value as any)}
+              className='h-10 px-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer'
+            >
+              <option value='all'>All Stock</option>
+              <option value='in_stock'>In Stock</option>
+              <option value='low_stock'>Low Stock</option>
+              <option value='out_of_stock'>Out of Stock</option>
+            </select>
+            <select
+              aria-label='Sort inventory'
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className='h-10 px-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer'
+            >
+              <option value='newest'>Sort: Newest</option>
+              <option value='name'>Name: A–Z</option>
+              <option value='price_asc'>Price: Low–High</option>
+              <option value='price_desc'>Price: High–Low</option>
+              <option value='stock_asc'>Stock: Low–High</option>
+            </select>
             {products.length > 0 && (
               <Button variant="outline" size="sm" onClick={selectAll} className="text-xs uppercase font-black tracking-widest px-4">
                 {selectedProductIds.size === products.length ? "Deselect All" : "Select All"}
@@ -234,6 +278,40 @@ export const Inventory: React.FC = () => {
           </div>
 
           {/* Products Grid */}
+          {categories.length > 1 && (
+            <div className='px-4 py-2.5 bg-white dark:bg-dark-surface border-b border-slate-200 dark:border-dark-border flex items-center gap-2 overflow-x-auto scrollbar-hide'>
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type='button'
+                  onClick={() => setSelectedCategory(cat)}
+                  className={cn(
+                    "px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border transition-colors cursor-pointer",
+                    selectedCategory === cat
+                      ? "bg-primary text-white border-primary shadow-sm"
+                      : "bg-slate-50 dark:bg-dark-bg text-slate-600 dark:text-slate-300 border-slate-200 dark:border-dark-border hover:border-primary/50",
+                  )}
+                >
+                  {cat}
+                </button>
+              ))}
+              {(selectedCategory !== "All" || stockFilter !== "all" || sortBy !== "newest" || selectedBrandId) && (
+                <button
+                  type='button'
+                  onClick={() => {
+                    setSelectedCategory("All");
+                    setStockFilter("all");
+                    setSortBy("newest");
+                    setSelectedBrandId(null);
+                    setSearch("");
+                  }}
+                  className='px-2.5 py-1.5 rounded-full text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 whitespace-nowrap cursor-pointer'
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          )}
           <div className='flex-1 overflow-y-auto p-6'>
             {loading ? (
               <div className='text-center py-12'>

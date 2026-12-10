@@ -90,8 +90,8 @@ export const dbService = {
     return requireApi().shifts.list(filters);
   },
 
-  async searchProducts(search: string, category: string) {
-    return requireApi().products.search({ search, category });
+  async searchProducts(search: string, category: string, brand = "All") {
+    return requireApi().products.search({ search, category, brand });
   },
 
   async getFilterChips(): Promise<{ categories: string[]; brands: string[] }> {

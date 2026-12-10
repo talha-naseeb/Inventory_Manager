@@ -16,7 +16,7 @@ interface POSState {
   products: Product[];
   cart: CartItem[];
   heldCarts: HeldCart[];
-  fetchProducts: (query?: string, category?: string) => Promise<void>;
+  fetchProducts: (query?: string, category?: string, brand?: string) => Promise<void>;
   allCategories: string[];
   allBrands: string[];
   fetchFilterChips: () => Promise<void>;
@@ -167,9 +167,9 @@ export const usePOSStore = create<POSState>()(
           }
         },
 
-        fetchProducts: async (search = "", category = "All") => {
+        fetchProducts: async (search = "", category = "All", brand = "All") => {
           try {
-            const res = await dbService.searchProducts(search, category);
+            const res = await dbService.searchProducts(search, category, brand);
 
             set({
               products: res.map((p: any) => ({

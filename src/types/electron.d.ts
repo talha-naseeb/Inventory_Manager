@@ -18,7 +18,7 @@ declare global {
       logout: () => Promise<Result>;
     };
     products: {
-      search: (payload: { search: string; category: string }) => Promise<any[]>;
+      search: (payload: { search: string; category: string; brand?: string }) => Promise<any[]>;
       getBySku: (payload: { sku: string }) => Promise<any>;
       getRolls: (payload: { productId: string }) => Promise<Array<{ id: string; roll_number: string; current_length: number; initial_length: number; unit: string }>>;
       list: (payload: { search?: string; brandId?: string }) => Promise<any[]>;
