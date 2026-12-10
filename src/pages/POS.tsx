@@ -113,8 +113,8 @@ export const POS: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchProducts(search, selectedCategory, selectedBrand);
-  }, [search, selectedCategory, selectedBrand, fetchProducts]);
+    fetchProducts(search, selectedCategory);
+  }, [search, selectedCategory, fetchProducts]);
 
   useEffect(() => {
     fetchFilterChips();
@@ -201,6 +201,7 @@ export const POS: React.FC = () => {
   const categoryChips = ["All", ...(allCategories.length > 0 ? allCategories : [...new Set(products.map((p) => p.category).filter(Boolean))])];
   const brandOptions = allBrands.length > 0 ? allBrands : [...new Set(products.map((p) => p.brand).filter(Boolean))];
   const visibleProducts = [...products]
+    .filter((p) => (selectedBrand === "All" ? true : p.brand === selectedBrand))
     .filter((p) => (!inStockOnly ? true : p.track_stock === 0 || Number(p.stock || 0) > 0))
     .sort((a, b) => {
       if (sortBy === "price_asc") return (wholesaleMode ? a.wholesalePrice : a.price) - (wholesaleMode ? b.wholesalePrice : b.price);
