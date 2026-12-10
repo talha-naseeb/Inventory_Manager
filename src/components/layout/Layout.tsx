@@ -70,20 +70,34 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
         animate={{ width: isSidebarExpanded ? 260 : 80 }}
         style={
           isGradientSidebar
-            ? { background: `linear-gradient(150deg, ${primaryColor} 0%, ${accentColor} 130%)` }
+            ? isDarkMode
+              ? { background: `linear-gradient(160deg, #0f172a 0%, #172033 55%, #0f172a 100%)` }
+              : { background: `linear-gradient(150deg, ${primaryColor} 0%, ${accentColor} 130%)` }
             : { backgroundColor: sidebarColor || undefined }
         }
         className={cn(
-          "h-full border-r transition-colors flex flex-col relative z-20",
-          isGradientSidebar || !isLightSidebar ? "border-white/15 text-white" : "border-slate-200 text-slate-900",
+          "h-full border-r transition-colors flex flex-col relative z-20 overflow-hidden",
+          isGradientSidebar && isDarkMode
+            ? "border-dark-border text-slate-100"
+            : isGradientSidebar || !isLightSidebar
+              ? "border-white/15 text-white"
+              : "border-slate-200 text-slate-900",
         )}
       >
-        {/* Subtle Login-page dot texture when using the basic gradient sidebar */}
+        {/* Subtle Login-page dot texture & dark-mode brand glows */}
         {isGradientSidebar && (
-          <div
-            className='pointer-events-none absolute inset-0 opacity-[0.07]'
-            style={{ backgroundImage: "radial-gradient(circle, #fff 1px, transparent 1px)", backgroundSize: "24px 24px" }}
-          />
+          <>
+            {isDarkMode && (
+              <>
+                <div className='pointer-events-none absolute -top-20 -left-16 w-56 h-56 rounded-full blur-3xl opacity-20' style={{ background: primaryColor }} />
+                <div className='pointer-events-none absolute -bottom-24 -right-16 w-56 h-56 rounded-full blur-3xl opacity-15' style={{ background: accentColor }} />
+              </>
+            )}
+            <div
+              className={cn("pointer-events-none absolute inset-0", isDarkMode ? "opacity-[0.04]" : "opacity-[0.07]")}
+              style={{ backgroundImage: "radial-gradient(circle, #fff 1px, transparent 1px)", backgroundSize: "24px 24px" }}
+            />
+          </>
         )}
 
         {/* Logo Section */}
