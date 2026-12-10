@@ -107,6 +107,20 @@ export const useThemeStore = create<ThemeState>()(
     }),
     {
       name: "theme-storage",
+      version: 2,
+      migrate: (persistedState: any, version: number) => {
+        if (version < 2 && persistedState && typeof persistedState === "object") {
+          // Reset visual palette once to the clean Login-page basic theme while preserving shop details
+          return {
+            ...persistedState,
+            isDarkMode: false,
+            primaryColor: "#2563eb",
+            accentColor: "#f59e0b",
+            sidebarColor: null,
+          };
+        }
+        return persistedState;
+      },
     },
   ),
 );
