@@ -59,6 +59,79 @@ html.theme-animating *::after {
   transition-delay: 0s !important;
 }
 
+/* ── Dark mode for react-date-range picker ── */
+.dark .rdrCalendarWrapper,
+.dark .rdrDateRangePickerWrapper,
+.dark .rdrDefinedRangesWrapper,
+.dark .rdrStaticRange,
+.dark .rdrDateDisplayWrapper {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
+  border-color: #334155 !important;
+}
+
+.dark .rdrStaticRange {
+  border-bottom-color: #334155 !important;
+}
+
+.dark .rdrStaticRange:hover .rdrStaticRangeLabel,
+.dark .rdrStaticRange:focus .rdrStaticRangeLabel {
+  background-color: #334155 !important;
+  color: #ffffff !important;
+}
+
+.dark .rdrStaticRangeLabel,
+.dark .rdrInputRange span,
+.dark .rdrMonthName,
+.dark .rdrWeekDay {
+  color: #cbd5e1 !important;
+}
+
+.dark .rdrDateDisplayItem,
+.dark .rdrInputRangeInput,
+.dark .rdrNextPrevButton,
+.dark .rdrMonthAndYearPickers select {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+.dark .rdrDateDisplayItem input {
+  color: #f8fafc !important;
+}
+
+.dark .rdrMonthAndYearPickers select:hover,
+.dark .rdrNextPrevButton:hover {
+  background-color: #334155 !important;
+}
+
+.dark .rdrPprevButton i {
+  border-color: transparent #cbd5e1 transparent transparent !important;
+}
+
+.dark .rdrNextButton i {
+  border-color: transparent transparent transparent #cbd5e1 !important;
+}
+
+.dark .rdrDayNumber span {
+  color: #e2e8f0 !important;
+}
+
+.dark .rdrDayPassive .rdrDayNumber span {
+  color: #475569 !important;
+}
+
+.dark .rdrDayDisabled {
+  background-color: #0f172a !important;
+}
+
+.dark .rdrDayHovered .rdrDayNumber::after,
+.dark .rdrDayStartPreview,
+.dark .rdrDayInPreview,
+.dark .rdrDayEndPreview {
+  border-color: var(--primary-color) !important;
+}
+
 /* ── Receipt Print (80mm Thermal) ── */
 @media print {
   body * {

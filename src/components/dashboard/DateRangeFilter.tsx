@@ -56,8 +56,8 @@ export const DateRangeFilter: React.FC<DateRangeFilterProps> = ({ onRangeChange 
               months={1}
               ranges={state}
               direction='horizontal'
-              rangeColors={["#6366f1"]}
-              className='bg-transparent dark:text-white'
+              rangeColors={["#2563eb"]}
+              className='rounded-xl overflow-hidden'
             />
           </div>
         </div>
