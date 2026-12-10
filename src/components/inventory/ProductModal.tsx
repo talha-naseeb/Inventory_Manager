@@ -518,7 +518,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                   </Button>
                 </div>
                 {showQr && formData.sku && (
-                  <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className='bg-white p-4 rounded-2xl shadow-xl flex flex-col items-center gap-3'>
+                  <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className='bg-white text-slate-900 p-4 rounded-2xl shadow-xl flex flex-col items-center gap-3'>
                     <QRCode value={formData.sku} size={120} level='H' />
                     <div className='text-center text-[10px] font-black uppercase'>
                       <p className='truncate max-w-37.5'>{formData.name}</p>

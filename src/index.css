@@ -59,6 +59,10 @@ html.theme-animating *::after {
   transition-delay: 0s !important;
 }
 
+html.dark {
+  color-scheme: dark;
+}
+
 /* ── Dark mode for react-date-range picker ── */
 .dark .rdrCalendarWrapper,
 .dark .rdrDateRangePickerWrapper,

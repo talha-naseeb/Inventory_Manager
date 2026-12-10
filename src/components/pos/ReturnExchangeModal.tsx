@@ -117,14 +117,24 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
           <div className='grid grid-cols-2 gap-4'>
             <button
               onClick={() => setSelectedType("exchange")}
-              className={cn("p-4 rounded-2xl border-2 transition-all text-center", selectedType === "exchange" ? "border-primary bg-primary/5" : "border-slate-100")}
+              className={cn(
+                "p-4 rounded-2xl border-2 transition-all text-center cursor-pointer",
+                selectedType === "exchange"
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-slate-200 dark:border-dark-border text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600",
+              )}
             >
               <RotateCcw className='mx-auto mb-2 text-primary' />
               <span className='font-bold'>Exchange</span>
             </button>
             <button
               onClick={() => setSelectedType("refund")}
-              className={cn("p-4 rounded-2xl border-2 transition-all text-center", selectedType === "refund" ? "border-rose-500 bg-rose-50" : "border-slate-100")}
+              className={cn(
+                "p-4 rounded-2xl border-2 transition-all text-center cursor-pointer",
+                selectedType === "refund"
+                  ? "border-rose-500 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                  : "border-slate-200 dark:border-dark-border text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600",
+              )}
             >
               <ArrowRight className='mx-auto mb-2 text-rose-500' />
               <span className='font-bold'>Refund</span>
@@ -139,19 +149,19 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
               const remainingQty = Math.max(0, item.quantity - alreadyReturned);
               if (remainingQty <= 0) return null;
               return (
-                <div key={item.productId} className='p-4 rounded-2xl border flex items-center justify-between bg-slate-50'>
+                <div key={item.productId} className='p-4 rounded-2xl border border-slate-200 dark:border-dark-border flex items-center justify-between bg-slate-50 dark:bg-dark-bg/70'>
                   <div>
-                    <p className='text-sm font-bold'>{item.name}</p>
-                    <p className='text-xs text-slate-500'>
+                    <p className='text-sm font-bold text-slate-900 dark:text-white'>{item.name}</p>
+                    <p className='text-xs text-slate-500 dark:text-slate-400'>
                       {remainingQty} of {item.quantity} returnable
                     </p>
                   </div>
-                  <div className='flex items-center gap-3 bg-white p-1 rounded-xl border'>
-                    <button onClick={() => handleUpdateQty(item.productId!, remainingQty, -1)} className='p-1 hover:bg-slate-50'>
+                  <div className='flex items-center gap-3 bg-white dark:bg-dark-surface p-1 rounded-xl border border-slate-200 dark:border-dark-border text-slate-900 dark:text-white'>
+                    <button onClick={() => handleUpdateQty(item.productId!, remainingQty, -1)} className='p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'>
                       <Minus size={14} />
                     </button>
-                    <span className='w-8 text-center font-bold'>{returnItems[item.productId!] || 0}</span>
-                    <button onClick={() => handleUpdateQty(item.productId!, remainingQty, 1)} className='p-1 hover:bg-slate-50'>
+                    <span className='w-8 text-center font-bold tabular-nums'>{returnItems[item.productId!] || 0}</span>
+                    <button onClick={() => handleUpdateQty(item.productId!, remainingQty, 1)} className='p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'>
                       <Plus size={14} />
                     </button>
                   </div>
@@ -161,7 +171,7 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
           </div>
         </div>
 
-        <div className='p-6 border-t bg-slate-50 flex items-center justify-between'>
+        <div className='p-6 border-t border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-dark-bg/80 flex items-center justify-between'>
           <div>
             <p className='text-xs text-slate-500 uppercase font-black'>Total Credit</p>
             <p className='text-2xl font-black text-primary'>

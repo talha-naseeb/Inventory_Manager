@@ -125,7 +125,7 @@ export const DatabaseSettings: React.FC = () => {
         </CardHeader>
         <CardContent className='pt-6'>
           <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-            <div className='p-4 rounded-2xl bg-slate-50/50 border border-slate-100 dark:border-dark-border flex flex-col justify-between'>
+            <div className='p-4 rounded-2xl bg-slate-50/50 dark:bg-dark-bg/60 border border-slate-200/70 dark:border-dark-border flex flex-col justify-between'>
               <div className='mb-4'>
                 <div className='flex items-center gap-2 mb-2'>
                   <Download size={20} className='text-blue-600' />
@@ -165,7 +165,7 @@ export const DatabaseSettings: React.FC = () => {
               </Button>
             </div>
 
-            <div className='p-4 rounded-2xl bg-slate-50/50 border border-slate-100 dark:border-dark-border flex flex-col justify-between'>
+            <div className='p-4 rounded-2xl bg-slate-50/50 dark:bg-dark-bg/60 border border-slate-200/70 dark:border-dark-border flex flex-col justify-between'>
               <div className='mb-4'>
                 <div className='flex items-center gap-2 mb-2'>
                   <Upload size={20} className='text-indigo-600' />
@@ -219,7 +219,7 @@ export const DatabaseSettings: React.FC = () => {
         </CardHeader>
         <CardContent className='pt-6 space-y-4'>
           {statusMsg && (
-            <div className={cn("p-4 rounded-xl text-sm font-bold flex items-center gap-2 mb-4", statusMsg.type === "success" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700")}>
+            <div className={cn("p-4 rounded-xl text-sm font-bold flex items-center gap-2 mb-4", statusMsg.type === "success" ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300")}>
               {statusMsg.type === "success" ? "✅" : "⚠️"} {statusMsg.text}
             </div>
           )}
@@ -230,7 +230,9 @@ export const DatabaseSettings: React.FC = () => {
                 key={action.id}
                 className={cn(
                   "p-4 rounded-2xl border transition-all flex flex-col justify-between",
-                  action.isDangerous ? "bg-rose-50/30 border-rose-100" : "bg-slate-50/50 border-slate-100 dark:border-dark-border",
+                  action.isDangerous
+                    ? "bg-rose-50/40 dark:bg-rose-500/10 border-rose-200/70 dark:border-rose-500/20"
+                    : "bg-slate-50/50 dark:bg-dark-bg/60 border-slate-200/70 dark:border-dark-border",
                 )}
               >
                 <div className='mb-4'>
