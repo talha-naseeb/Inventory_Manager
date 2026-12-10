@@ -47,6 +47,7 @@ export interface OrderItem {
   isCustom?: boolean;
   name: string;
   price: number;
+  costPrice?: number;
   quantity: number;
   discountAmount?: number;
   taxExempt?: boolean;

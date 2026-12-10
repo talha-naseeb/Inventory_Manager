@@ -412,7 +412,7 @@ function registerApplicationIpc({
       [payload.orderId, session.storeId],
     );
     if (!order) return null;
-    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,oi.quantity,oi.discount_amount AS discountAmount,oi.tax_rate AS taxRate,oi.tax_amount AS taxAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
+    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,COALESCE(NULLIF(oi.cost_price,0),p.cost_price,0) AS costPrice,oi.quantity,oi.discount_amount AS discountAmount,oi.tax_rate AS taxRate,oi.tax_amount AS taxAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
     const payments = await db.all("SELECT id,method,amount,reference,created_at AS createdAt FROM order_payments WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
     const creditLogs = await db.all("SELECT id,source_type AS sourceType,amount,balance_after AS balanceAfter,note,created_at AS createdAt FROM customer_credit_logs WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
     const shiftPayouts = order.shiftId
@@ -487,16 +487,38 @@ function registerApplicationIpc({
 
   router.secure("reports:getDashboardStats", "reports:view", validateDateRange, async ({ payload, session }) => {
     const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
+    const oFilter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
-    const [revenue, refunds, orders, products, customers] = await Promise.all([
-      db.get(`SELECT COALESCE(SUM(total),0) total FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
-      db.get(`SELECT COALESCE(SUM(CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END),0) refunded FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
+    const [revenue, cogsRow, returnRows, orders, products, customers, prodCosts] = await Promise.all([
+      db.get(`SELECT COALESCE(SUM(total),0) total, COALESCE(SUM(tax),0) totalTax FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
+      db.get(`SELECT COALESCE(SUM(oi.quantity * COALESCE(NULLIF(oi.cost_price,0), p.cost_price, 0)),0) grossCost FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id WHERE o.store_id=? ${oFilter}`, [session.storeId, ...params]),
+      db.all(`SELECT items_json, return_value, remaining_balance, replacement_order_id FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
       db.get(`SELECT COUNT(*) count FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
       db.get("SELECT COUNT(*) count FROM products WHERE store_id=?", [session.storeId]),
       db.get("SELECT COUNT(*) count FROM customers WHERE store_id=?", [session.storeId]),
+      db.all("SELECT id, COALESCE(cost_price,0) costPrice FROM products WHERE store_id=?", [session.storeId]),
     ]);
+    const costByProd = new Map(prodCosts.map((p) => [p.id, Number(p.costPrice || 0)]));
+    let totalRefunded = 0;
+    let returnedCost = 0;
+    for (const r of returnRows) {
+      totalRefunded += Number(r.replacement_order_id ? r.remaining_balance || 0 : r.return_value || 0);
+      try {
+        for (const item of JSON.parse(r.items_json || "[]")) {
+          const unitCost = costByProd.get(item.productId || item.product_id) || 0;
+          returnedCost += unitCost * Number(item.quantity || 0);
+        }
+      } catch { /* ignore malformed return JSON */ }
+    }
+    const netRevenue = Math.max(0, Number(revenue?.total || 0) - totalRefunded);
+    const totalCost = Math.max(0, Math.round((Number(cogsRow?.grossCost || 0) - returnedCost) * 100) / 100);
+    const netProfit = Math.round((netRevenue - Number(revenue?.totalTax || 0) - totalCost) * 100) / 100;
+    const profitMargin = netRevenue > 0 ? Math.round((netProfit / netRevenue) * 1000) / 10 : 0;
     return {
-      totalRevenue: Math.max(0, Number(revenue?.total || 0) - Number(refunds?.refunded || 0)),
+      totalRevenue: netRevenue,
+      totalCost,
+      netProfit,
+      profitMargin,
       totalOrders: orders?.count || 0,
       activeProducts: products?.count || 0,
       totalCustomers: customers?.count || 0,
@@ -521,55 +543,67 @@ function registerApplicationIpc({
     const rFilter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
     const [brandRows, returnRows, productBrands] = await Promise.all([
-      db.all(`SELECT COALESCE(b.name,'Unbranded') brandName, COUNT(DISTINCT o.id) orderCount, COALESCE(SUM(oi.total),0) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id LEFT JOIN brands b ON p.brand_id=b.id WHERE o.store_id=? ${filter} GROUP BY b.id,b.name ORDER BY revenue DESC`, [session.storeId, ...params]),
+      db.all(`SELECT COALESCE(b.name,'Unbranded') brandName, COUNT(DISTINCT o.id) orderCount, COALESCE(SUM(oi.total),0) revenue, COALESCE(SUM(oi.quantity * COALESCE(NULLIF(oi.cost_price,0), p.cost_price, 0)),0) cost FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id LEFT JOIN brands b ON p.brand_id=b.id WHERE o.store_id=? ${filter} GROUP BY b.id,b.name ORDER BY revenue DESC`, [session.storeId, ...params]),
       db.all(`SELECT items_json FROM returns WHERE store_id=? AND status='completed' ${rFilter}`, [session.storeId, ...params]),
-      db.all(`SELECT p.id, COALESCE(b.name,'Unbranded') brandName FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.store_id=?`, [session.storeId]),
+      db.all(`SELECT p.id, COALESCE(b.name,'Unbranded') brandName, COALESCE(p.cost_price,0) costPrice FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.store_id=?`, [session.storeId]),
     ]);
-    const brandByProductId = new Map(productBrands.map((p) => [p.id, p.brandName]));
+    const infoByProductId = new Map(productBrands.map((p) => [p.id, { brandName: p.brandName, costPrice: Number(p.costPrice || 0) }]));
     const returnedByBrand = new Map();
     for (const row of returnRows) {
       try {
         for (const item of JSON.parse(row.items_json || "[]")) {
-          const bName = brandByProductId.get(item.productId || item.product_id) || "Unbranded";
-          const val = Number(item.total ?? (Number(item.price || 0) * Number(item.quantity || 0)));
-          returnedByBrand.set(bName, (returnedByBrand.get(bName) || 0) + val);
+          const info = infoByProductId.get(item.productId || item.product_id) || { brandName: "Unbranded", costPrice: 0 };
+          const qty = Number(item.quantity || 0);
+          const val = Number(item.total ?? (Number(item.price || 0) * qty));
+          const prev = returnedByBrand.get(info.brandName) || { rev: 0, cost: 0 };
+          returnedByBrand.set(info.brandName, { rev: prev.rev + val, cost: prev.cost + info.costPrice * qty });
         }
       } catch { /* ignore malformed return JSON */ }
     }
     return brandRows
-      .map((r) => ({
-        ...r,
-        revenue: Math.max(0, Math.round((Number(r.revenue || 0) - (returnedByBrand.get(r.brandName) || 0)) * 100) / 100),
-      }))
+      .map((r) => {
+        const ret = returnedByBrand.get(r.brandName) || { rev: 0, cost: 0 };
+        const revenue = Math.max(0, Math.round((Number(r.revenue || 0) - ret.rev) * 100) / 100);
+        const cost = Math.max(0, Math.round((Number(r.cost || 0) - ret.cost) * 100) / 100);
+        return { ...r, revenue, cost, profit: Math.round((revenue - cost) * 100) / 100 };
+      })
       .sort((a, b) => b.revenue - a.revenue);
   });
   router.secure("reports:getTopProducts", "reports:view", (payload) => { const dates = validateDateRange(payload || {}, ["limit"]); return { ...dates, limit: readNumber(payload?.limit ?? 10, "limit", { integer: true, min: 1, max: 100 }) }; }, async ({ payload, session }) => {
     const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
     const rFilter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
-    const [rows, returnRows] = await Promise.all([
-      db.all(`SELECT oi.product_id productId, oi.name productName, SUM(oi.quantity) totalSold, SUM(oi.total) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id WHERE o.store_id=? ${filter} GROUP BY oi.product_id,oi.name`, [session.storeId, ...params]),
+    const [rows, returnRows, prodCosts] = await Promise.all([
+      db.all(`SELECT oi.product_id productId, oi.name productName, SUM(oi.quantity) totalSold, SUM(oi.total) revenue, COALESCE(SUM(oi.quantity * COALESCE(NULLIF(oi.cost_price,0), p.cost_price, 0)),0) cost FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id WHERE o.store_id=? ${filter} GROUP BY oi.product_id,oi.name`, [session.storeId, ...params]),
       db.all(`SELECT items_json FROM returns WHERE store_id=? AND status='completed' ${rFilter}`, [session.storeId, ...params]),
+      db.all(`SELECT id, COALESCE(cost_price,0) costPrice FROM products WHERE store_id=?`, [session.storeId]),
     ]);
+    const costByProd = new Map(prodCosts.map((p) => [p.id, Number(p.costPrice || 0)]));
     const returnedByProduct = new Map();
     for (const row of returnRows) {
       try {
         for (const item of JSON.parse(row.items_json || "[]")) {
-          const key = item.productId || item.product_id || `name:${item.name}`;
-          const prev = returnedByProduct.get(key) || { qty: 0, rev: 0 };
+          const pid = item.productId || item.product_id;
+          const key = pid || `name:${item.name}`;
+          const prev = returnedByProduct.get(key) || { qty: 0, rev: 0, cost: 0 };
           const qty = Number(item.quantity || 0);
           const rev = Number(item.total ?? (Number(item.price || 0) * qty));
-          returnedByProduct.set(key, { qty: prev.qty + qty, rev: prev.rev + rev });
+          const cost = (pid ? costByProd.get(pid) || 0 : 0) * qty;
+          returnedByProduct.set(key, { qty: prev.qty + qty, rev: prev.rev + rev, cost: prev.cost + cost });
         }
       } catch { /* ignore malformed return JSON */ }
     }
     return rows
       .map((r) => {
-        const ret = returnedByProduct.get(r.productId || `name:${r.productName}`) || { qty: 0, rev: 0 };
+        const ret = returnedByProduct.get(r.productId || `name:${r.productName}`) || { qty: 0, rev: 0, cost: 0 };
+        const revenue = Math.max(0, Math.round((Number(r.revenue || 0) - ret.rev) * 100) / 100);
+        const cost = Math.max(0, Math.round((Number(r.cost || 0) - ret.cost) * 100) / 100);
         return {
           productName: r.productName,
           totalSold: Math.max(0, Number(r.totalSold || 0) - ret.qty),
-          revenue: Math.max(0, Math.round((Number(r.revenue || 0) - ret.rev) * 100) / 100),
+          revenue,
+          cost,
+          profit: Math.round((revenue - cost) * 100) / 100,
         };
       })
       .sort((a, b) => b.totalSold - a.totalSold)
@@ -579,11 +613,11 @@ function registerApplicationIpc({
     const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
     const oFilter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
-    const [base, refunds, split, legacy] = await Promise.all([
+    const [base, cogsRow, returnRows, prodCosts, split, legacy] = await Promise.all([
       db.get(`SELECT COALESCE(SUM(total),0) totalRevenue,COUNT(*) totalOrders,COALESCE(SUM(discount),0) totalDiscount,COALESCE(SUM(tax),0) totalTax FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
-      db.get(`SELECT COALESCE(SUM(CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END),0) totalRefunded,
-                     COALESCE(SUM(CASE WHEN balance_outcome='cash_refund' THEN (CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END) ELSE 0 END),0) cashRefunded
-              FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
+      db.get(`SELECT COALESCE(SUM(oi.quantity * COALESCE(NULLIF(oi.cost_price,0), p.cost_price, 0)),0) grossCost FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id WHERE o.store_id=? ${oFilter}`, [session.storeId, ...params]),
+      db.all(`SELECT items_json, return_value, remaining_balance, replacement_order_id, balance_outcome FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
+      db.all(`SELECT id, COALESCE(cost_price,0) costPrice FROM products WHERE store_id=?`, [session.storeId]),
       db.get(
         `SELECT COALESCE(SUM(CASE WHEN op.method='cash' THEN op.amount ELSE 0 END),0) cashSales,
                 COALESCE(SUM(CASE WHEN op.method='card' THEN op.amount ELSE 0 END),0) cardSales,
@@ -599,17 +633,37 @@ function registerApplicationIpc({
         [session.storeId, ...params],
       ),
     ]);
+    const costByProd = new Map(prodCosts.map((p) => [p.id, Number(p.costPrice || 0)]));
+    let totalRefunded = 0;
+    let cashRefunded = 0;
+    let returnedCost = 0;
+    for (const r of returnRows) {
+      const refundedAmt = Number(r.replacement_order_id ? r.remaining_balance || 0 : r.return_value || 0);
+      totalRefunded += refundedAmt;
+      if (r.balance_outcome === "cash_refund") cashRefunded += refundedAmt;
+      try {
+        for (const item of JSON.parse(r.items_json || "[]")) {
+          returnedCost += (costByProd.get(item.productId || item.product_id) || 0) * Number(item.quantity || 0);
+        }
+      } catch { /* ignore malformed return JSON */ }
+    }
     const totalOrders = Number(base?.totalOrders || 0);
-    const totalRefunded = Number(refunds?.totalRefunded || 0);
+    const totalTax = Number(base?.totalTax || 0);
     const netRevenue = Math.max(0, Number(base?.totalRevenue || 0) - totalRefunded);
+    const totalCost = Math.max(0, Math.round((Number(cogsRow?.grossCost || 0) - returnedCost) * 100) / 100);
+    const netProfit = Math.round((netRevenue - totalTax - totalCost) * 100) / 100;
+    const profitMargin = netRevenue > 0 ? Math.round((netProfit / netRevenue) * 1000) / 10 : 0;
     return {
       totalRevenue: netRevenue,
+      totalCost,
+      netProfit,
+      profitMargin,
       totalOrders,
       totalDiscount: Number(base?.totalDiscount || 0),
-      totalTax: Number(base?.totalTax || 0),
+      totalTax,
       totalRefunded,
       avgOrderValue: totalOrders > 0 ? netRevenue / totalOrders : 0,
-      cashSales: Math.max(0, Number(split?.cashSales || 0) + Number(legacy?.cashSales || 0) - Number(refunds?.cashRefunded || 0)),
+      cashSales: Math.max(0, Number(split?.cashSales || 0) + Number(legacy?.cashSales || 0) - cashRefunded),
       cardSales: Number(split?.cardSales || 0) + Number(legacy?.cardSales || 0),
       bankSales: Number(split?.bankSales || 0) + Number(legacy?.bankSales || 0),
     };

@@ -20,6 +20,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [stats, setStats] = useState({
     totalRevenue: 0,
+    totalCost: 0,
+    netProfit: 0,
+    profitMargin: 0,
     totalOrders: 0,
     activeProducts: 0,
     totalCustomers: 0,
@@ -49,6 +52,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
 
       setStats({
         totalRevenue: dashboardStats.totalRevenue,
+        totalCost: Number(dashboardStats.totalCost || 0),
+        netProfit: Number(dashboardStats.netProfit || 0),
+        profitMargin: Number(dashboardStats.profitMargin || 0),
         totalOrders: dashboardStats.totalOrders,
         activeProducts: dashboardStats.activeProducts,
         totalCustomers: dashboardStats.totalCustomers,
@@ -81,6 +87,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     {
       label: "Total Revenue",
       value: isLoading ? "---" : `${currency} ${stats.totalRevenue.toLocaleString()}`,
+      sub: isLoading ? undefined : `Profit: ${currency} ${stats.netProfit.toLocaleString()} (${stats.profitMargin}%)`,
       icon: <TrendingUp className='text-emerald-500' />,
     },
     {
@@ -140,7 +147,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                 </div>
                 <div className='mt-4'>
                   <p className='text-sm text-slate-500 dark:text-slate-400 font-medium'>{stat.label}</p>
-                  <h3 className='text-2xl font-bold mt-1 tracking-tight font-display text-slate-900 dark:text-white'>{stat.value}</h3>
+                  <h3 className='text-2xl font-bold mt-1 tracking-tight font-display text-slate-900 dark:text-white tabular-nums'>{stat.value}</h3>
+                  {stat.sub && <p className='text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums'>{stat.sub}</p>}
                 </div>
               </motion.div>
             ))}

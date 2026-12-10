@@ -21,16 +21,23 @@ interface SalesStat {
   cashSales: number;
   cardSales: number;
   bankSales: number;
+  totalCost?: number;
+  netProfit?: number;
+  profitMargin?: number;
 }
 
 interface BrandStat {
   brandName: string;
+  cost?: number;
+  profit?: number;
   orderCount: number;
   revenue: number;
 }
 
 interface ProductStat {
   productName: string;
+  cost?: number;
+  profit?: number;
   totalSold: number;
   revenue: number;
 }
@@ -233,12 +240,25 @@ export const Reports: React.FC = () => {
             {/* ── SALES SUMMARY ── */}
             {activeTab === "sales" && (
               <div className='space-y-6'>
-                <div className='grid grid-cols-2 md:grid-cols-4 gap-4'>
+                <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4'>
                   <StatCard
                     label='Total Revenue'
                     value={`${currency} ${salesStats.totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                     icon={<DollarSign size={18} className='text-emerald-600' />}
                     color='bg-emerald-50 dark:bg-emerald-500/10'
+                  />
+                  <StatCard
+                    label='Net Profit'
+                    value={`${currency} ${(salesStats.netProfit ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    sub={`${(salesStats.profitMargin ?? 0).toFixed(1)}% margin`}
+                    icon={<TrendingUp size={18} className='text-emerald-600' />}
+                    color='bg-emerald-50 dark:bg-emerald-500/10'
+                  />
+                  <StatCard
+                    label='Cost (COGS)'
+                    value={`${currency} ${(salesStats.totalCost ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    icon={<Wallet size={18} className='text-amber-600' />}
+                    color='bg-amber-50 dark:bg-amber-500/10'
                   />
                   <StatCard label='Total Orders' value={salesStats.totalOrders.toString()} icon={<ShoppingBag size={18} className='text-primary' />} color='bg-primary/10' />
                   <StatCard
@@ -313,8 +333,11 @@ export const Reports: React.FC = () => {
                             </span>
                           </motion.div>
                         </div>
-                        <div className='w-20 text-right'>
+                        <div className='w-36 text-right shrink-0'>
                           <p className='text-sm font-bold text-slate-900 dark:text-white'>{brand.orderCount} orders</p>
+                          <p className={cn('text-xs font-semibold', (brand.profit ?? 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500')}>
+                            Profit: {currency} {(brand.profit ?? 0).toFixed(0)}
+                          </p>
                         </div>
                       </div>
                     ))}
@@ -364,6 +387,9 @@ export const Reports: React.FC = () => {
                           <p className='text-sm font-bold text-slate-900 dark:text-white'>{product.totalSold} sold</p>
                           <p className='text-xs text-slate-500'>
                             {currency} {product.revenue.toFixed(2)}
+                          </p>
+                          <p className={cn('text-xs font-semibold', (product.profit ?? 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500')}>
+                            Profit: {currency} {(product.profit ?? 0).toFixed(2)}
                           </p>
                         </div>
                       </div>

@@ -151,7 +151,7 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
       const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
       return {
         id: crypto.randomUUID(), productId: null, isCustom: true, name, quantity: itemQuantity,
-        priceType: "retail", unit: "item", priceMinor,
+        priceType: "retail", unit: "item", priceMinor, costMinor: 0,
         trackStock: false,
         lineSubtotalMinor,
         itemDiscountMinor,
@@ -164,17 +164,18 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
     const productId = requiredId(input.productId || input.product_id, `items[${index}].productId`);
     const priceType = input.priceType || input.price_type || "retail";
     if (!PRICE_TYPES.has(priceType)) throw new PosDomainError("INVALID_PRICE_TYPE", `Invalid price type for item ${index + 1}`);
-    const product = db.prepare("SELECT id,name,stock,unit,price,wholesale_price,price_minor,wholesale_price_minor,tax_rate,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
+    const product = db.prepare("SELECT id,name,stock,unit,price,wholesale_price,cost_price,price_minor,wholesale_price_minor,cost_price_minor,tax_rate,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     if (!product) throw new PosDomainError("PRODUCT_NOT_FOUND", `Product ${productId} was not found`);
     requestedStock.set(productId, (requestedStock.get(productId) || 0) + itemQuantity);
     const priceMinor = priceType === "wholesale"
       ? authoritativeMinor(product, "wholesale_price_minor", "wholesale_price")
       : authoritativeMinor(product, "price_minor", "price");
+    const costMinor = authoritativeMinor(product, "cost_price_minor", "cost_price");
     const lineSubtotalMinor = Math.round(priceMinor * itemQuantity);
     const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
     return {
       id: crypto.randomUUID(), productId, isCustom: false, name: product.name, quantity: itemQuantity,
-      priceType, unit: product.unit || null, priceMinor,
+      priceType, unit: product.unit || null, priceMinor, costMinor,
       trackStock: product.track_stock !== 0,
       lineSubtotalMinor,
       itemDiscountMinor,
@@ -255,12 +256,13 @@ function insertOrder(db, input, sale, totalMinor, storeCreditMinor = 0, original
     fromMinor(storeCreditMinor), "completed", input.staffId || null, originalOrderId, returnedItems ? JSON.stringify(returnedItems) : null,
     sale.subtotalMinor, sale.discountMinor, sale.taxMinor, totalMinor, storeCreditMinor, shiftId, fromMinor(creditDueMinor), creditDueMinor,
   );
-  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor,discount_amount,discount_amount_minor,is_custom)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor,discount_amount,discount_amount_minor,is_custom,cost_price,cost_price_minor)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const line of sale.lines) insertItem.run(
     line.id, input.storeId, input.orderId, line.productId, line.name, fromMinor(line.priceMinor), line.quantity,
     fromMinor(line.totalMinor), line.priceType, line.unit, line.taxRate, fromMinor(line.taxMinor), line.priceMinor, line.totalMinor, line.taxMinor,
     fromMinor(line.itemDiscountMinor || 0), line.itemDiscountMinor || 0, line.isCustom ? 1 : 0,
+    fromMinor(line.costMinor || 0), line.costMinor || 0,
   );
   if (paymentInfo && Array.isArray(paymentInfo.rows) && paymentInfo.rows.length > 0) {
     const insertPayment = db.prepare(`INSERT INTO order_payments (id,store_id,order_id,method,amount,amount_minor,reference) VALUES (?,?,?,?,?,?,?)`);

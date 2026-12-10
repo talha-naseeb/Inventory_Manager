@@ -586,6 +586,19 @@ async function runMigrations(db) {
         await db.run("CREATE INDEX IF NOT EXISTS idx_shifts_store_status ON shifts(store_id, status, opened_at DESC)");
         await db.run("CREATE INDEX IF NOT EXISTS idx_cash_drawer_events_shift ON cash_drawer_events(shift_id, store_id)");
       }
+    },
+    {
+      name: "018_order_item_cost_price",
+      up: async (db) => {
+        await ensureColumn(db, "order_items", "cost_price", "REAL DEFAULT 0");
+        await ensureColumn(db, "order_items", "cost_price_minor", "INTEGER DEFAULT 0");
+        await db.run(`
+          UPDATE order_items
+          SET cost_price = COALESCE((SELECT p.cost_price FROM products p WHERE p.id = order_items.product_id), 0),
+              cost_price_minor = COALESCE((SELECT p.cost_price_minor FROM products p WHERE p.id = order_items.product_id), 0)
+          WHERE product_id IS NOT NULL AND COALESCE(cost_price_minor, 0) = 0
+        `);
+      }
     }
   ];
 

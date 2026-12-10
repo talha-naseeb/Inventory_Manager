@@ -214,6 +214,21 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ onPageChange }) => {
     ? paymentRows.reduce((sum, p) => sum + Number(p.amount || 0), 0)
     : Math.max(0, (selectedOrderDetails?.total || 0) - (selectedOrderDetails?.creditBalanceDue || 0));
 
+  const netOrderSale = Math.max(0, (selectedOrderDetails?.total || 0) - totalCashPayouts - totalReturnCreditIssued);
+  const netOrderCost = (selectedOrderDetails?.items || []).reduce((sum: number, item: any) => {
+    const returnedQty = orderReturns.reduce((rSum, ret) => {
+      const retItems = safeParseItems(ret.items_json);
+      const matched = retItems.filter((ri: any) =>
+        ri.orderItemId ? ri.orderItemId === item.id : item.productId && ri.productId === item.productId,
+      );
+      return rSum + matched.reduce((s: number, ri: any) => s + Number(ri.quantity || 0), 0);
+    }, 0);
+    const netQty = Math.max(0, Number(item.quantity || 0) - returnedQty);
+    return sum + netQty * Number(item.costPrice || 0);
+  }, 0);
+  const netOrderProfit = Math.round((netOrderSale - Number(selectedOrderDetails?.tax || 0) - netOrderCost) * 100) / 100;
+  const netOrderMargin = netOrderSale > 0 ? Math.round((netOrderProfit / netOrderSale) * 1000) / 10 : 0;
+
   const shiftDrawerEvents = selectedOrderDetails?.shiftPayouts || [];
 
   return (
@@ -633,8 +648,24 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ onPageChange }) => {
                     <div className='pt-2 border-t border-dashed border-slate-200 dark:border-dark-border flex justify-between items-center text-sm font-black text-emerald-600 dark:text-emerald-400'>
                       <span>Net Sale (After Returns)</span>
                       <span>
-                        {currency} {Math.max(0, selectedOrderDetails.total - totalCashPayouts - totalReturnCreditIssued).toFixed(2)}
+                        {currency} {netOrderSale.toFixed(2)}
                       </span>
+                    </div>
+                  )}
+                  {can("view_reports") && (
+                    <div className='pt-2 border-t border-slate-100 dark:border-dark-border space-y-1 text-xs'>
+                      <div className='flex justify-between text-slate-500'>
+                        <span>Cost of Goods (COGS)</span>
+                        <span className='font-semibold'>
+                          {currency} {netOrderCost.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className={cn("flex justify-between font-black", netOrderProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>
+                        <span>Order Profit ({netOrderMargin}%)</span>
+                        <span>
+                          {currency} {netOrderProfit.toFixed(2)}
+                        </span>
+                      </div>
                     </div>
                   )}
                 </div>

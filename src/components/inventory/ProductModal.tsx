@@ -386,6 +386,33 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                   </div>
                 </div>
 
+                {(() => {
+                  const retail = parseFloat(formData.price) || 0;
+                  const wholesale = parseFloat(formData.wholesale_price) || 0;
+                  const cost = parseFloat(formData.cost_price) || 0;
+                  if (cost <= 0 || (retail <= 0 && wholesale <= 0)) return null;
+                  const retailProfit = retail - cost;
+                  const retailMargin = retail > 0 ? (retailProfit / retail) * 100 : 0;
+                  const wholesaleProfit = wholesale - cost;
+                  const wholesaleMargin = wholesale > 0 ? (wholesaleProfit / wholesale) * 100 : 0;
+                  return (
+                    <div className='grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/20 text-xs'>
+                      <div>
+                        <span className='text-slate-500 dark:text-slate-400 font-medium block'>Retail Profit</span>
+                        <span className={cn('font-bold text-sm', retailProfit >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                          {businessDetails.currency} {retailProfit.toFixed(2)} ({retailMargin.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <div>
+                        <span className='text-slate-500 dark:text-slate-400 font-medium block'>Wholesale Profit</span>
+                        <span className={cn('font-bold text-sm', wholesaleProfit >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                          {businessDetails.currency} {wholesaleProfit.toFixed(2)} ({wholesaleMargin.toFixed(1)}%)
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {businessDetails.taxEnabled && (
                   <div className='grid grid-cols-2 gap-4 p-4 rounded-2xl bg-blue-50/50 dark:bg-blue-500/5 border border-blue-100 dark:border-blue-500/20'>
                     <div>

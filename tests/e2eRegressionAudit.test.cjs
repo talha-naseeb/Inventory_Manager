@@ -216,6 +216,8 @@ test("E2E Regression & Audit Logs: full customer lifecycle via IPC boundary", as
   // Return on Order2: 1x Shirt refunded = 100 cash_refund.
   const dash = await invoke(ownerSender, "reports:getDashboardStats", {});
   assert.equal(dash.totalRevenue, 258); // 248 + 110 - 100
+  assert.equal(dash.totalCost, 100); // 2 net shirts * 50 cost (custom item cost 0)
+  assert.equal(dash.netProfit, 130); // 258 net rev - 28 tax - 100 cost
 
   const brands = await invoke(ownerSender, "reports:getSalesByBrand", {});
   const acme = brands.find((b) => b.brandName === "Acme");
