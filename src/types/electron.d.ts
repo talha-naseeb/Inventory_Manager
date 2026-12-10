@@ -76,12 +76,22 @@ declare global {
     files: { selectProductImage: () => Promise<string | null> };
     database: {
       clear: (payload: { type: "inventory" | "sales" | "customers" | "full" }) => Promise<Result>;
-      backup: () => Promise<Result>;
-      restore: () => Promise<Result>;
+      backup: (payload?: { password: string }) => Promise<Result>;
+      restore: (payload?: { password: string }) => Promise<Result>;
     };
     settings: {
-      getBusinessProfile: () => Promise<{ businessType: string; customStockUnit: string }>;
-      setBusinessProfile: (payload: { businessType: string; customStockUnit: string }) => Promise<Result>;
+      getBusinessProfile: () => Promise<{ businessType: string; customStockUnit: string; businessMode?: string | null; customCapabilities?: string[] }>;
+      setBusinessProfile: (payload: { businessType: string; customStockUnit: string; businessMode: string; customCapabilities: string[] }) => Promise<Result>;
+      getTaxConfig: () => Promise<{ taxEnabled: boolean; defaultTaxRate: number }>;
+      setTaxConfig: (payload: { taxEnabled: boolean; defaultTaxRate: number }) => Promise<Result>;
+    };
+    shifts: {
+      getActive: () => Promise<any | null>;
+      open: (payload: { openingCash: number; notes?: string | null }) => Promise<any>;
+      addDrawerEvent: (payload: { shiftId: string; type: "cash_in" | "paid_out"; amount: number; reason?: string | null }) => Promise<any>;
+      getSummary: (payload: { shiftId: string }) => Promise<any>;
+      close: (payload: { shiftId: string; countedCash: number; notes?: string | null }) => Promise<any>;
+      list: (payload?: { startDate?: string; endDate?: string; limit?: number }) => Promise<any[]>;
     };
     sync: {
       getStatus: () => Promise<any>;

@@ -14,7 +14,17 @@ function legacyCheckoutPayload(orderData) {
     discountValue: orderData.discountValue ?? orderData.discount ?? 0,
     taxEnabled: orderData.taxEnabled ?? Number(orderData.tax || 0) > 0,
     storeCreditUsed: orderData.storeCreditUsed ?? orderData.store_credit_used ?? 0,
-    items: (orderData.items || []).map((item) => ({ productId: item.productId || item.product_id, quantity: item.quantity, priceType: item.priceType || item.price_type || "retail" })),
+    ...(Array.isArray(orderData.payments) ? { payments: orderData.payments } : {}),
+    items: (orderData.items || []).map((item) => ({
+      productId: item.productId || item.product_id || null,
+      isCustom: Boolean(item.isCustom || item.is_custom),
+      ...(item.name !== undefined ? { name: item.name } : {}),
+      ...(item.price !== undefined ? { price: item.price } : {}),
+      quantity: item.quantity,
+      priceType: item.priceType || item.price_type || "retail",
+      ...(item.discountAmount !== undefined ? { discountAmount: item.discountAmount } : {}),
+      ...(item.taxExempt !== undefined ? { taxExempt: Boolean(item.taxExempt) } : {}),
+    })),
   };
 }
 

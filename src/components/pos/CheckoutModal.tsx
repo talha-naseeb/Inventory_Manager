@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, CreditCard, Banknote, CheckCircle2, Leaf, Printer } from "lucide-react";
+import { X, CreditCard, Banknote, Building2, Smartphone, CheckCircle2, Leaf, Printer, Plus, Trash2, Split, AlertCircle } from "lucide-react";
 import { Button } from "../ui/Button";
 import { usePOSStore } from "../../store/usePOSStore";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import { ReceiptPreview } from "./ReceiptPreview";
-import type { ExchangeBalanceOutcome, OrderItem } from "../../types";
+import type { ExchangeBalanceOutcome, OrderItem, OrderPayment } from "../../types";
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -15,18 +15,40 @@ interface CheckoutModalProps {
   initialPaymentMethod?: "cash" | "card" | null;
 }
 
+type SingleMethod = "cash" | "card" | "bank" | "upi";
+
+interface SplitRow {
+  id: string;
+  method: SingleMethod;
+  amount: string;
+}
+
+const TENDER_METHODS: Array<{ id: SingleMethod; label: string; icon: React.ReactNode }> = [
+  { id: "cash", label: "Cash", icon: <Banknote size={18} /> },
+  { id: "card", label: "Card", icon: <CreditCard size={18} /> },
+  { id: "bank", label: "Bank", icon: <Building2 size={18} /> },
+  { id: "upi", label: "Digital / UPI", icon: <Smartphone size={18} /> },
+];
+
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, onSuccess, initialPaymentMethod }) => {
   const { businessDetails } = useThemeStore();
   const currency = businessDetails.currency;
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "card" | "upi" | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<SingleMethod | null>(null);
+  const [isSplitMode, setIsSplitMode] = useState(false);
+  const [splitRows, setSplitRows] = useState<SplitRow[]>([]);
   const [balanceOutcome, setBalanceOutcome] = useState<ExchangeBalanceOutcome>("none");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [receiptSnapshot, setReceiptSnapshot] = useState<{
     items: OrderItem[];
     subtotal: number;
     discount: number;
+    tax: number;
     total: number;
     customerName?: string;
     paymentMethod: string;
+    payments?: OrderPayment[];
+    creditBalanceDue?: number;
+    changeDue?: number;
     orderNo: string;
     returnedItems?: OrderItem[];
     storeCreditUsed: number;
@@ -37,36 +59,108 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
     originalOrderId?: string;
   } | null>(null);
 
-  useEffect(() => {
-    if (isOpen && initialPaymentMethod) {
-      setPaymentMethod(initialPaymentMethod);
-    } else if (isOpen) {
-      setPaymentMethod(null);
-    }
-    if (isOpen) setBalanceOutcome("none");
-  }, [isOpen, initialPaymentMethod]);
-
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
-  const { total, subtotal, discount, customerName, customerId, cart, clearCart, completeOrder, exchangeDraft, getExchangeTotals } = usePOSStore();
+  const { total, subtotal, discount, tax, customerName, customerId, cart, clearCart, completeOrder, exchangeDraft, getExchangeTotals } = usePOSStore();
   const exchangeTotals = getExchangeTotals();
   const requiresPayment = !exchangeDraft || exchangeTotals.amountDue > 0;
+  const amountToPay = exchangeDraft ? exchangeTotals.amountDue : total;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPaymentMethod(initialPaymentMethod || "cash");
+    setIsSplitMode(false);
+    setSplitRows([{ id: crypto.randomUUID(), method: initialPaymentMethod || "cash", amount: amountToPay > 0 ? amountToPay.toFixed(2) : "" }]);
+    setBalanceOutcome("none");
+    setErrorMsg(null);
+  }, [isOpen, initialPaymentMethod, amountToPay]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isProcessing && !isSuccess) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, isProcessing, isSuccess, onClose]);
+
+  const parsedSplitPayments: OrderPayment[] = splitRows
+    .map((r) => ({ method: r.method, amount: Math.round(parseFloat(r.amount || "0") * 100) / 100 }))
+    .filter((r) => Number.isFinite(r.amount) && r.amount > 0);
+
+  const splitPaidTotal = Math.round(parsedSplitPayments.reduce((sum, p) => sum + p.amount, 0) * 100) / 100;
+  const splitRemaining = Math.max(0, Math.round((amountToPay - splitPaidTotal) * 100) / 100);
+  const splitChange = Math.max(0, Math.round((splitPaidTotal - amountToPay) * 100) / 100);
+  const canPartialCredit = Boolean(customerId) && splitRemaining > 0 && parsedSplitPayments.length > 0;
+
+  const toggleSplitMode = () => {
+    setErrorMsg(null);
+    if (!isSplitMode) {
+      const half = Math.round((amountToPay / 2) * 100) / 100;
+      const rest = Math.max(0, Math.round((amountToPay - half) * 100) / 100);
+      setSplitRows([
+        { id: crypto.randomUUID(), method: paymentMethod || "cash", amount: half > 0 ? half.toFixed(2) : "" },
+        { id: crypto.randomUUID(), method: paymentMethod === "card" ? "cash" : "card", amount: rest > 0 ? rest.toFixed(2) : "" },
+      ]);
+      setIsSplitMode(true);
+    } else {
+      setIsSplitMode(false);
+    }
+  };
+
+  const addSplitRow = () => {
+    setSplitRows((rows) => [
+      ...rows,
+      { id: crypto.randomUUID(), method: "card", amount: splitRemaining > 0 ? splitRemaining.toFixed(2) : "" },
+    ]);
+  };
+
+  const updateSplitRow = (id: string, patch: Partial<SplitRow>) => {
+    setErrorMsg(null);
+    setSplitRows((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const removeSplitRow = (id: string) => {
+    setSplitRows((rows) => (rows.length > 1 ? rows.filter((r) => r.id !== id) : rows));
+  };
 
   const handleCheckout = async () => {
-    if (requiresPayment && !paymentMethod) return;
+    setErrorMsg(null);
+    if (requiresPayment && !isSplitMode && !paymentMethod) return;
+    if (requiresPayment && isSplitMode) {
+      if (parsedSplitPayments.length === 0) {
+        setErrorMsg("Enter at least one payment amount greater than zero.");
+        return;
+      }
+      if (splitRemaining > 0 && !customerId) {
+        setErrorMsg("Walk-in cash customer must pay the full total. Select a saved customer for partial credit.");
+        return;
+      }
+    }
+
     setIsProcessing(true);
     try {
       const { returnExchangeData, storeCredit } = usePOSStore.getState();
       const snapshotReturnedItems = exchangeDraft?.returnedItems ?? returnExchangeData;
-      const finalPaymentMethod = requiresPayment ? paymentMethod! : "exchange";
+      const useSplit = requiresPayment && isSplitMode && !exchangeDraft;
+      const finalPaymentMethod = !requiresPayment
+        ? "exchange"
+        : useSplit
+          ? (new Set(parsedSplitPayments.map((p) => p.method)).size > 1 || splitRemaining > 0 ? "mixed" : parsedSplitPayments[0].method)
+          : paymentMethod!;
+
       const snapshot = {
         items: cart.map((item) => ({ ...item })),
         subtotal,
         discount,
+        tax,
         total,
         customerName: customerName || undefined,
         paymentMethod: finalPaymentMethod,
+        payments: useSplit ? parsedSplitPayments : undefined,
+        creditBalanceDue: useSplit ? splitRemaining : 0,
+        changeDue: useSplit ? splitChange : 0,
         returnedItems: snapshotReturnedItems ? snapshotReturnedItems.map((item) => ({ ...item })) : undefined,
         storeCreditUsed: storeCredit,
         exchangeCredit: exchangeDraft ? exchangeTotals.returnCredit : undefined,
@@ -75,14 +169,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
         balanceOutcome: exchangeDraft ? balanceOutcome : undefined,
         originalOrderId: exchangeDraft?.originalOrderId,
       };
-      const orderId = await completeOrder(finalPaymentMethod, { balanceOutcome });
+      const orderId = await completeOrder(finalPaymentMethod, {
+        balanceOutcome,
+        ...(useSplit ? { payments: parsedSplitPayments } : {}),
+      });
       setReceiptSnapshot({ ...snapshot, orderNo: orderId });
       setIsProcessing(false);
       setIsSuccess(true);
-    } catch (error) {
+    } catch (error: any) {
       console.error("Checkout failed:", error);
+      setErrorMsg(error?.message || "Checkout failed. Please review payment details and try again.");
       setIsProcessing(false);
-      // Optional: Add toast notification here
     }
   };
 
@@ -92,6 +189,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
     setReceiptSnapshot(null);
     setIsSuccess(false);
     setPaymentMethod(null);
+    setIsSplitMode(false);
+    setErrorMsg(null);
   };
 
   const handlePrint = () => {
@@ -101,28 +200,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
 
   if (!isOpen) return null;
 
+  const isSubmitDisabled =
+    isProcessing ||
+    Boolean(exchangeDraft && exchangeTotals.remainingBalance > 0 && balanceOutcome === "none") ||
+    (requiresPayment && !isSplitMode && !paymentMethod) ||
+    (requiresPayment && isSplitMode && (parsedSplitPayments.length === 0 || (splitRemaining > 0 && !customerId)));
+
   return (
     <AnimatePresence>
       <div className='fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm'>
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 20 }}
+          initial={{ opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 20 }}
-          className='bg-white dark:bg-dark-surface w-full max-w-2xl rounded-2xl overflow-hidden shadow-2xl'
+          exit={{ opacity: 0, scale: 0.96, y: 16 }}
+          transition={{ duration: 0.18 }}
+          role='dialog'
+          aria-modal='true'
+          aria-label='Checkout'
+          className='bg-white dark:bg-dark-surface w-full max-w-3xl rounded-2xl overflow-hidden shadow-2xl border border-slate-200/80 dark:border-dark-border'
         >
           {isSuccess ? (
             <div className='p-8 flex flex-col items-center justify-center text-center space-y-6'>
               <motion.div
                 initial={{ scale: 0 }}
                 animate={{ scale: 1 }}
-                transition={{ type: "spring", damping: 12 }}
+                transition={{ type: "spring", damping: 14 }}
                 className='w-16 h-16 bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center'
               >
                 <CheckCircle2 size={32} />
               </motion.div>
               <div className='space-y-1'>
-                <h2 className='text-xl font-bold font-display text-slate-900 dark:text-white'>Payment Successful!</h2>
-                <p className='text-sm text-slate-500'>Order marked as paid. Choose an option below.</p>
+                <h2 className='text-xl font-bold font-display text-slate-900 dark:text-white'>Payment Successful</h2>
+                <p className='text-sm text-slate-500 dark:text-slate-400'>
+                  {receiptSnapshot?.creditBalanceDue && receiptSnapshot.creditBalanceDue > 0
+                    ? `Partial payment recorded. ${currency} ${receiptSnapshot.creditBalanceDue.toFixed(2)} added to customer credit balance.`
+                    : "Order marked as completed. Choose an option below."}
+                </p>
               </div>
 
               <div id='printable-receipt' className='bg-slate-50 dark:bg-slate-800/50 p-6 rounded-2xl overflow-auto max-h-87.5 scrollbar-hide border border-slate-100 dark:border-dark-border'>
@@ -131,9 +244,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                     items={receiptSnapshot.items}
                     subtotal={receiptSnapshot.subtotal}
                     discount={receiptSnapshot.discount}
+                    tax={receiptSnapshot.tax}
                     total={receiptSnapshot.total}
                     customerName={receiptSnapshot.customerName}
                     paymentMethod={receiptSnapshot.paymentMethod}
+                    payments={receiptSnapshot.payments}
+                    creditBalanceDue={receiptSnapshot.creditBalanceDue}
+                    changeDue={receiptSnapshot.changeDue}
                     orderNo={receiptSnapshot.orderNo}
                     returnedItems={receiptSnapshot.returnedItems}
                     storeCreditUsed={receiptSnapshot.storeCreditUsed}
@@ -149,13 +266,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
               <div className='flex flex-col sm:flex-row gap-3 w-full max-w-sm'>
                 <Button
                   variant='outline'
-                  className='flex-1 h-12 gap-2 border-emerald-200 hover:bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:hover:bg-emerald-500/10 dark:text-emerald-400'
+                  className='flex-1 min-h-[44px] gap-2 border-emerald-200 hover:bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:hover:bg-emerald-500/10 dark:text-emerald-400 cursor-pointer'
                   onClick={handleComplete}
                 >
                   <Leaf size={16} />
                   <span>Go Green</span>
                 </Button>
-                <Button className='flex-1 h-12 gap-2 bg-primary hover:bg-primary/90 text-white' onClick={handlePrint}>
+                <Button className='flex-1 min-h-[44px] gap-2 bg-primary hover:bg-primary/90 text-white cursor-pointer' onClick={handlePrint}>
                   <Printer size={16} />
                   <span>Print Receipt</span>
                 </Button>
@@ -163,9 +280,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
             </div>
           ) : (
             <>
-              <div className='p-6 border-b border-slate-100 dark:border-dark-border flex items-center justify-between'>
+              <div className='px-6 py-4 border-b border-slate-100 dark:border-dark-border flex items-center justify-between'>
                 <h2 className='text-xl font-bold font-display text-slate-900 dark:text-white'>Checkout</h2>
-                <button onClick={onClose} className='p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors text-slate-500'>
+                <button
+                  type='button'
+                  aria-label='Close checkout'
+                  onClick={onClose}
+                  className='min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors text-slate-500 cursor-pointer focus-visible:ring-2 focus-visible:ring-primary'
+                >
                   <X size={20} />
                 </button>
               </div>
@@ -174,7 +296,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                 {/* Order Summary */}
                 <div className='flex-1 p-6 space-y-4'>
                   <div className='flex justify-between items-start'>
-                    <h3 className='font-bold text-sm uppercase tracking-wider text-slate-400'>Order Summary</h3>
+                    <h3 className='font-bold text-xs uppercase tracking-wider text-slate-400'>Order Summary</h3>
                     {customerName && (
                       <div className='text-right'>
                         <span className='block text-[10px] text-slate-400 uppercase font-bold'>Customer</span>
@@ -182,13 +304,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                       </div>
                     )}
                   </div>
-                  <div className='space-y-3 max-h-75 overflow-y-auto pr-2 scrollbar-hide'>
+                  <div className='space-y-2.5 max-h-64 overflow-y-auto pr-1 scrollbar-hide'>
                     {cart.map((item) => (
-                      <div key={item.id} className='flex justify-between text-sm'>
-                        <span className='text-slate-600 dark:text-slate-400'>
+                      <div key={item.id} className='flex justify-between text-sm gap-2'>
+                        <span className='text-slate-600 dark:text-slate-300 truncate'>
                           {item.name} <span className='text-slate-400 ml-1'>x{item.quantity}</span>
                         </span>
-                        <span className='font-medium'>
+                        <span className='font-semibold tabular-nums shrink-0'>
                           {currency} {item.total.toFixed(2)}
                         </span>
                       </div>
@@ -197,65 +319,182 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                   <div className='pt-4 border-t border-slate-100 dark:border-dark-border space-y-2'>
                     <div className='flex justify-between text-sm'>
                       <span className='text-slate-500'>Subtotal</span>
-                      <span>
+                      <span className='tabular-nums'>
                         {currency} {subtotal.toFixed(2)}
                       </span>
                     </div>
                     {discount > 0 && (
                       <div className='flex justify-between text-sm text-emerald-600 dark:text-emerald-400 font-medium'>
                         <span>Discount</span>
-                        <span>
+                        <span className='tabular-nums'>
                           -{currency} {discount.toFixed(2)}
                         </span>
                       </div>
                     )}
+                    {tax > 0 && (
+                      <div className='flex justify-between text-sm text-slate-500'>
+                        <span>Tax</span>
+                        <span className='tabular-nums'>
+                          {currency} {tax.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
                     <div className='flex justify-between text-lg font-bold font-display pt-2'>
-                      <span>Total</span>
-                      <span className='text-primary'>
-                        {currency} {total.toFixed(2)}
+                      <span>{exchangeDraft ? "Amount Due" : "Total"}</span>
+                      <span className='text-primary tabular-nums'>
+                        {currency} {amountToPay.toFixed(2)}
                       </span>
                     </div>
                   </div>
                 </div>
 
                 {/* Payment Methods */}
-                <div className='flex-1 p-6 space-y-6'>
-                  <h3 className='font-bold text-sm uppercase tracking-wider text-slate-400'>{requiresPayment ? "Payment Method" : "No Extra Payment Required"}</h3>
-                  <div className='grid grid-cols-1 gap-3'>
-                    {[
-                      { id: "cash", icon: <Banknote />, label: "Cash Payment" },
-                      { id: "card", icon: <CreditCard />, label: "Card Payment" },
-                    ].map((method) => (
+                <div className='flex-1 p-6 space-y-4'>
+                  <div className='flex items-center justify-between gap-2'>
+                    <h3 className='font-bold text-xs uppercase tracking-wider text-slate-400'>
+                      {requiresPayment ? (isSplitMode ? "Split / Partial Payment" : "Payment Method") : "No Extra Payment Required"}
+                    </h3>
+                    {requiresPayment && !exchangeDraft && (
                       <button
-                        key={method.id}
-                        onClick={() => setPaymentMethod(method.id as any)}
+                        type='button'
+                        onClick={toggleSplitMode}
                         className={cn(
-                          "flex items-center gap-4 p-4 rounded-2xl border-2 transition-all text-left",
-                          paymentMethod === method.id ? "border-primary bg-primary/5 text-primary" : "border-slate-100 dark:border-dark-border hover:border-slate-200 dark:hover:border-slate-700",
+                          "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
+                          isSplitMode
+                            ? "bg-primary/10 border-primary text-primary"
+                            : "border-slate-200 dark:border-dark-border text-slate-600 dark:text-slate-300 hover:border-primary/50",
                         )}
                       >
-                        <div className={cn("p-2 rounded-xl", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-50 dark:bg-slate-800")}>{method.icon}</div>
-                        <span className='font-bold'>{method.label}</span>
+                        <Split size={14} />
+                        <span>{isSplitMode ? "Single Tender" : "Split Payment"}</span>
                       </button>
-                    ))}
+                    )}
                   </div>
 
-                  {exchangeDraft && exchangeTotals.remainingBalance > 0 && (
+                  {requiresPayment && !isSplitMode && (
+                    <div className='grid grid-cols-2 gap-2.5'>
+                      {TENDER_METHODS.map((method) => (
+                        <button
+                          key={method.id}
+                          type='button'
+                          onClick={() => {
+                            setPaymentMethod(method.id);
+                            setErrorMsg(null);
+                          }}
+                          className={cn(
+                            "flex items-center gap-3 min-h-[52px] px-3.5 py-3 rounded-xl border-2 transition-all text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
+                            paymentMethod === method.id
+                              ? "border-primary bg-primary/5 text-primary"
+                              : "border-slate-100 dark:border-dark-border hover:border-slate-300 dark:hover:border-slate-600",
+                          )}
+                        >
+                          <div className={cn("p-2 rounded-lg shrink-0", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-slate-800")}>{method.icon}</div>
+                          <span className='font-bold text-sm'>{method.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {requiresPayment && isSplitMode && (
                     <div className='space-y-3'>
+                      <div className='space-y-2 max-h-44 overflow-y-auto pr-1'>
+                        {splitRows.map((row, idx) => (
+                          <div key={row.id} className='flex items-center gap-2'>
+                            <select
+                              aria-label={`Payment method ${idx + 1}`}
+                              value={row.method}
+                              onChange={(e) => updateSplitRow(row.id, { method: e.target.value as SingleMethod })}
+                              className='h-11 px-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
+                            >
+                              {TENDER_METHODS.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </select>
+                            <div className='relative flex-1'>
+                              <span className='absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400'>{currency}</span>
+                              <input
+                                type='number'
+                                min='0'
+                                step='0.01'
+                                placeholder='0.00'
+                                value={row.amount}
+                                onChange={(e) => updateSplitRow(row.id, { amount: e.target.value })}
+                                className='w-full h-11 pl-11 pr-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
+                              />
+                            </div>
+                            {splitRows.length > 1 && (
+                              <button
+                                type='button'
+                                aria-label={`Remove split row ${idx + 1}`}
+                                onClick={() => removeSplitRow(row.id)}
+                                className='min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer'
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type='button'
+                        onClick={addSplitRow}
+                        className='inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline cursor-pointer'
+                      >
+                        <Plus size={14} />
+                        <span>Add tender row</span>
+                      </button>
+
+                      <div className='p-3 rounded-xl bg-slate-50 dark:bg-dark-bg/70 border border-slate-200/70 dark:border-dark-border space-y-1.5 text-xs'>
+                        <div className='flex justify-between'>
+                          <span className='text-slate-500 font-semibold'>Tendered</span>
+                          <span className='font-bold tabular-nums'>
+                            {currency} {splitPaidTotal.toFixed(2)}
+                          </span>
+                        </div>
+                        {splitChange > 0 && (
+                          <div className='flex justify-between text-emerald-600 dark:text-emerald-400 font-bold'>
+                            <span>Change Due</span>
+                            <span className='tabular-nums'>
+                              {currency} {splitChange.toFixed(2)}
+                            </span>
+                          </div>
+                        )}
+                        {splitRemaining > 0 && (
+                          <div className={cn("flex justify-between font-bold", canPartialCredit ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400")}>
+                            <span>{canPartialCredit ? "To Customer Credit" : "Remaining Due"}</span>
+                            <span className='tabular-nums'>
+                              {currency} {splitRemaining.toFixed(2)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {exchangeDraft && exchangeTotals.remainingBalance > 0 && (
+                    <div className='space-y-2.5'>
                       <p className='text-xs font-bold uppercase tracking-wider text-slate-400'>Remaining Balance</p>
                       <div className='grid grid-cols-1 gap-2'>
                         <button
+                          type='button'
                           onClick={() => setBalanceOutcome("cash_refund")}
-                          className={cn("p-3 rounded-xl border text-left text-sm font-bold", balanceOutcome === "cash_refund" ? "border-primary bg-primary/5 text-primary" : "border-slate-100")}
+                          className={cn(
+                            "min-h-[44px] p-3 rounded-xl border text-left text-sm font-bold cursor-pointer",
+                            balanceOutcome === "cash_refund" ? "border-primary bg-primary/5 text-primary" : "border-slate-200 dark:border-dark-border",
+                          )}
                         >
                           Cash Refund: {currency} {exchangeTotals.remainingBalance.toFixed(2)}
                         </button>
                         <button
+                          type='button'
                           onClick={() => setBalanceOutcome("store_credit")}
                           disabled={!customerId}
                           className={cn(
-                            "p-3 rounded-xl border text-left text-sm font-bold disabled:opacity-40",
-                            balanceOutcome === "store_credit" ? "border-primary bg-primary/5 text-primary" : "border-slate-100",
+                            "min-h-[44px] p-3 rounded-xl border text-left text-sm font-bold disabled:opacity-40 cursor-pointer",
+                            balanceOutcome === "store_credit" ? "border-primary bg-primary/5 text-primary" : "border-slate-200 dark:border-dark-border",
                           )}
                         >
                           Store Credit For Customer
@@ -264,13 +503,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                     </div>
                   )}
 
-                  <Button
-                    className='w-full h-14'
-                    disabled={(requiresPayment && !paymentMethod) || isProcessing || Boolean(exchangeDraft && exchangeTotals.remainingBalance > 0 && balanceOutcome === "none")}
-                    isLoading={isProcessing}
-                    onClick={handleCheckout}
-                  >
-                    Complete Sale
+                  {errorMsg && (
+                    <div role='alert' className='flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs font-semibold text-rose-700 dark:text-rose-300'>
+                      <AlertCircle size={16} className='shrink-0 mt-0.5' />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <Button className='w-full min-h-[52px] text-base font-bold cursor-pointer' disabled={isSubmitDisabled} isLoading={isProcessing} onClick={handleCheckout}>
+                    {canPartialCredit ? `Complete Partial Sale (${currency} ${splitPaidTotal.toFixed(2)})` : "Complete Sale"}
                   </Button>
                 </div>
               </div>

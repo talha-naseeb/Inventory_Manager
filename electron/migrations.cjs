@@ -523,6 +523,69 @@ async function runMigrations(db) {
         // Inventory ingredients/raw materials keep track_stock=1.
         await db.run("UPDATE products SET track_stock=0 WHERE category IS NOT NULL AND TRIM(category)<>''");
       }
+    },
+    {
+      name: "017_pos_payments_and_shifts",
+      up: async (db) => {
+        await ensureColumn(db, "order_items", "discount_amount", "REAL DEFAULT 0");
+        await ensureColumn(db, "order_items", "discount_amount_minor", "INTEGER DEFAULT 0");
+        await ensureColumn(db, "order_items", "is_custom", "INTEGER NOT NULL DEFAULT 0");
+        await ensureColumn(db, "orders", "shift_id", "TEXT");
+        await ensureColumn(db, "orders", "credit_balance_due", "REAL DEFAULT 0");
+        await ensureColumn(db, "orders", "credit_balance_due_minor", "INTEGER DEFAULT 0");
+        await ensureColumn(db, "returns", "shift_id", "TEXT");
+
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS order_payments (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL DEFAULT 'default',
+            order_id TEXT NOT NULL,
+            method TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            amount_minor INTEGER NOT NULL DEFAULT 0,
+            reference TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
+          )
+        `);
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS shifts (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL DEFAULT 'default',
+            staff_id TEXT,
+            opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            closed_at DATETIME,
+            opening_cash REAL NOT NULL DEFAULT 0,
+            opening_cash_minor INTEGER NOT NULL DEFAULT 0,
+            expected_cash REAL DEFAULT 0,
+            expected_cash_minor INTEGER DEFAULT 0,
+            counted_cash REAL,
+            counted_cash_minor INTEGER,
+            variance REAL DEFAULT 0,
+            variance_minor INTEGER DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'open',
+            notes TEXT
+          )
+        `);
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS cash_drawer_events (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL DEFAULT 'default',
+            shift_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            amount_minor INTEGER NOT NULL DEFAULT 0,
+            reason TEXT,
+            staff_id TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (shift_id) REFERENCES shifts (id) ON DELETE CASCADE
+          )
+        `);
+        await db.run("CREATE INDEX IF NOT EXISTS idx_order_payments_order_store ON order_payments(order_id, store_id)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_orders_shift_store ON orders(shift_id, store_id)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_shifts_store_status ON shifts(store_id, status, opened_at DESC)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_cash_drawer_events_shift ON cash_drawer_events(shift_id, store_id)");
+      }
     }
   ];
 

@@ -1,14 +1,15 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { TrendingUp, Package, Users, BarChart2, FileText, Download, DollarSign, ShoppingBag, Award, ArrowDownRight, Printer } from "lucide-react";
+import { TrendingUp, Package, Users, BarChart2, FileText, Download, DollarSign, ShoppingBag, Award, ArrowDownRight, Printer, Wallet } from "lucide-react";
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek } from "date-fns";
 import { cn } from "../lib/utils";
 import { dbService } from "../services/database";
 import { useThemeStore } from "../store/useThemeStore";
 import { Button } from "../components/ui/Button";
 import { usePermissions } from "../hooks/usePermissions";
+import type { Shift } from "../types";
 
-type TabType = "sales" | "brands" | "products" | "tax" | "staff" | "export";
+type TabType = "sales" | "brands" | "products" | "tax" | "staff" | "shifts" | "export";
 type DatePreset = "today" | "week" | "month" | "year" | "all";
 
 interface SalesStat {
@@ -111,6 +112,7 @@ export const Reports: React.FC = () => {
   const [brandStats, setBrandStats] = useState<BrandStat[]>([]);
   const [productStats, setProductStats] = useState<ProductStat[]>([]);
   const [staffStats, setStaffStats] = useState<StaffStat[]>([]);
+  const [shiftStats, setShiftStats] = useState<Shift[]>([]);
 
   const loadReportData = useCallback(async () => {
     setIsLoading(true);
@@ -118,11 +120,12 @@ export const Reports: React.FC = () => {
     const start = range?.start;
     const end = range?.end;
     try {
-      const [sales, brands, products, staff] = await Promise.all([
+      const [sales, brands, products, staff, shifts] = await Promise.all([
         dbService.getSalesSummary(start, end),
         dbService.getSalesByBrand(start, end),
         dbService.getTopProducts(10, start, end),
         dbService.getStaffSales(start, end),
+        dbService.listShifts({ startDate: start, endDate: end, limit: 100 }),
       ]);
 
       setSalesStats(
@@ -140,6 +143,7 @@ export const Reports: React.FC = () => {
       setBrandStats(brands as BrandStat[]);
       setProductStats(products as ProductStat[]);
       setStaffStats(staff as StaffStat[]);
+      setShiftStats((shifts || []) as Shift[]);
     } catch (err) {
       console.error("Failed to load report data:", err);
     } finally {
@@ -157,6 +161,7 @@ export const Reports: React.FC = () => {
     { id: "products" as TabType, label: "Products", icon: <Package size={16} />, adminOnly: false },
     { id: "tax" as TabType, label: "Tax / NTN", icon: <FileText size={16} />, adminOnly: true },
     { id: "staff" as TabType, label: "Staff", icon: <Users size={16} />, adminOnly: true },
+    { id: "shifts" as TabType, label: "Shifts", icon: <Wallet size={16} />, adminOnly: false },
     { id: "export" as TabType, label: "Export", icon: <Download size={16} />, adminOnly: false },
   ];
 
@@ -482,6 +487,59 @@ export const Reports: React.FC = () => {
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ── SHIFTS / CASH DRAWER ── */}
+            {activeTab === "shifts" && (
+              <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6'>
+                <div className='flex items-center justify-between mb-6'>
+                  <h3 className='font-bold text-lg text-slate-900 dark:text-white'>Cash Drawer Shifts</h3>
+                  <Button variant='outline' size='sm' onClick={() => exportToCSV(shiftStats, "shift_history")}>
+                    <Download size={14} className='mr-1' /> Export CSV
+                  </Button>
+                </div>
+                {shiftStats.length === 0 ? (
+                  <div className='text-center py-12 text-slate-400'>
+                    <Wallet size={40} className='mx-auto mb-3 opacity-40' />
+                    <p>No shifts recorded for this period</p>
+                  </div>
+                ) : (
+                  <div className='overflow-x-auto'>
+                    <table className='w-full text-sm'>
+                      <thead className='text-xs uppercase text-slate-400 border-b border-slate-100 dark:border-slate-800'>
+                        <tr>
+                          <th className='py-2.5 text-left'>Opened</th>
+                          <th className='py-2.5 text-left'>Staff</th>
+                          <th className='py-2.5 text-left'>Status</th>
+                          <th className='py-2.5 text-right'>Float</th>
+                          <th className='py-2.5 text-right'>Expected</th>
+                          <th className='py-2.5 text-right'>Counted</th>
+                          <th className='py-2.5 text-right'>Variance</th>
+                        </tr>
+                      </thead>
+                      <tbody className='divide-y divide-slate-100 dark:divide-slate-800 tabular-nums'>
+                        {shiftStats.map((sh) => (
+                          <tr key={sh.id}>
+                            <td className='py-3 pr-2 text-slate-700 dark:text-slate-200'>{new Date(sh.openedAt).toLocaleString()}</td>
+                            <td className='py-3 pr-2 text-slate-600 dark:text-slate-300'>{sh.staffName || "Staff"}</td>
+                            <td className='py-3 pr-2'>
+                              <span className={cn("px-2 py-0.5 rounded-full text-xs font-bold uppercase", sh.status === "open" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300")}>
+                                {sh.status}
+                              </span>
+                            </td>
+                            <td className='py-3 text-right'>{currency} {sh.openingCash.toFixed(2)}</td>
+                            <td className='py-3 text-right'>{currency} {sh.expectedCash.toFixed(2)}</td>
+                            <td className='py-3 text-right'>{sh.countedCash !== null ? `${currency} ${sh.countedCash.toFixed(2)}` : "—"}</td>
+                            <td className={cn("py-3 text-right font-bold", sh.variance < 0 ? "text-rose-600" : sh.variance > 0 ? "text-blue-600" : "text-emerald-600")}>
+                              {sh.status === "closed" ? `${sh.variance >= 0 ? "+" : ""}${currency} ${sh.variance.toFixed(2)}` : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>

@@ -19,6 +19,9 @@ function mapOrder(order: Record<string, any>): Order {
     tax: Number(order.tax ?? 0),
     total: Number(order.total ?? 0),
     paymentMethod: order.paymentMethod ?? order.payment_method ?? "cash",
+    payments: order.payments,
+    creditBalanceDue: Number(order.creditBalanceDue ?? order.credit_balance_due ?? 0),
+    shiftId: order.shiftId ?? order.shift_id ?? null,
     status: order.status ?? "completed",
     createdAt: order.createdAt ?? order.created_at ?? new Date().toISOString(),
     originalOrderId: order.originalOrderId ?? order.original_order_id ?? null,
@@ -45,6 +48,38 @@ export const dbService = {
     customCapabilities: string[];
   }) {
     return requireApi().settings.setBusinessProfile(settings);
+  },
+
+  async getTaxConfig(): Promise<{ taxEnabled: boolean; defaultTaxRate: number }> {
+    return requireApi().settings.getTaxConfig();
+  },
+
+  async setTaxConfig(config: { taxEnabled: boolean; defaultTaxRate: number }) {
+    return requireApi().settings.setTaxConfig(config);
+  },
+
+  async getActiveShift() {
+    return requireApi().shifts.getActive();
+  },
+
+  async openShift(openingCash: number, notes?: string) {
+    return requireApi().shifts.open({ openingCash, notes: notes || null });
+  },
+
+  async addShiftDrawerEvent(shiftId: string, type: "cash_in" | "paid_out", amount: number, reason?: string) {
+    return requireApi().shifts.addDrawerEvent({ shiftId, type, amount, reason: reason || null });
+  },
+
+  async getShiftSummary(shiftId: string) {
+    return requireApi().shifts.getSummary({ shiftId });
+  },
+
+  async closeShift(shiftId: string, countedCash: number, notes?: string) {
+    return requireApi().shifts.close({ shiftId, countedCash, notes: notes || null });
+  },
+
+  async listShifts(filters: { startDate?: string; endDate?: string; limit?: number } = {}) {
+    return requireApi().shifts.list(filters);
   },
 
   async searchProducts(search: string, category: string) {

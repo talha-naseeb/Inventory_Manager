@@ -84,6 +84,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   settings: {
     getBusinessProfile: () => callEmpty("settings:getBusinessProfile"),
     setBusinessProfile: (payload) => call("settings:setBusinessProfile", payload),
+    getTaxConfig: () => callEmpty("settings:getTaxConfig"),
+    setTaxConfig: (payload) => call("settings:setTaxConfig", payload),
+  },
+  shifts: {
+    getActive: () => callEmpty("shifts:getActive"),
+    open: (payload) => call("shifts:open", payload),
+    addDrawerEvent: (payload) => call("shifts:addDrawerEvent", payload),
+    getSummary: (payload) => call("shifts:getSummary", payload),
+    close: (payload) => call("shifts:close", payload),
+    list: (payload) => call("shifts:list", payload),
   },
   sync: {
     getStatus: () => callEmpty("sync:getStatus"),

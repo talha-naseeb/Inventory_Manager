@@ -22,7 +22,7 @@ function parseDescription(desc?: string) {
   for (const raw of desc.split("|")) {
     const part = raw.trim();
     if (!part) continue;
-    const m = part.match(/^([A-Za-z][A-Za-z '\-\/]{1,28}):\s*(.+)$/);
+    const m = part.match(/^([A-Za-z][A-Za-z '\-/]{1,28}):\s*(.+)$/);
     if (m) specs.push({ label: m[1].trim(), value: m[2].trim() });
     else intro.push(part);
   }

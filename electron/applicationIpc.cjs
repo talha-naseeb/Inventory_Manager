@@ -15,6 +15,7 @@ const {
 } = require("./ipcSecurity.cjs");
 const { emptyPayload } = require("./ipcRouter.cjs");
 const { BackupError, encryptBackup, decryptBackup, validateRestoredDb } = require("./backupService.cjs");
+const shiftService = require("./shiftService.cjs");
 
 const BUSINESS_TYPES = ["textile", "grocery", "icecream", "electronics", "pharmacy", "bakery", "restaurant", "general"];
 // Canonical capability/mode ids live in src/config/businessModes.ts (the UI's single source of
@@ -95,13 +96,31 @@ function validateCustomer(input) {
 }
 
 function validateOrderItem(input, index) {
-  assertExactKeys(input, ["id", "orderItemId", "product_id", "productId", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code"], `items[${index}]`);
+  assertExactKeys(input, ["id", "orderItemId", "product_id", "productId", "isCustom", "is_custom", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code", "discountAmount", "discount_amount", "taxExempt"], `items[${index}]`);
+  const isCustom = Boolean(input.isCustom || input.is_custom);
   const productId = input.product_id || input.productId;
+  const discountAmount = input.discountAmount ?? input.discount_amount;
   return {
     ...(input.orderItemId ? { orderItemId: id(input.orderItemId, `items[${index}].orderItemId`) } : {}),
-    productId: productId ? id(productId, `items[${index}].productId`) : null,
+    isCustom,
+    productId: isCustom ? null : (productId ? id(productId, `items[${index}].productId`) : null),
+    ...(isCustom ? {
+      name: readString(input.name, `items[${index}].name`, { min: 1, max: 160 }),
+      price: readNumber(Number(input.price), `items[${index}].price`, { min: 0, max: 1_000_000_000 }),
+    } : {}),
     quantity: readNumber(Number(input.quantity), `items[${index}].quantity`, { min: 0.000001, max: 1_000_000 }),
     priceType: readEnum(input.price_type || input.priceType || "retail", `items[${index}].priceType`, ["retail", "wholesale", "return"]),
+    ...(discountAmount !== undefined ? { discountAmount: readNumber(Number(discountAmount), `items[${index}].discountAmount`, { min: 0, max: 1_000_000_000 }) } : {}),
+    ...(input.taxExempt !== undefined ? { taxExempt: readBoolean(input.taxExempt, `items[${index}].taxExempt`) } : {}),
+  };
+}
+
+function validateOrderPayment(input, index) {
+  assertExactKeys(input, ["method", "amount", "reference"], `payments[${index}]`);
+  return {
+    method: readEnum(input.method, `payments[${index}].method`, ["cash", "card", "bank", "credit", "upi"]),
+    amount: readNumber(Number(input.amount), `payments[${index}].amount`, { min: 0.01, max: 1_000_000_000 }),
+    reference: optionalString(input.reference, `payments[${index}].reference`, 120),
   };
 }
 
@@ -203,6 +222,28 @@ function registerApplicationIpc({
       { sql, params: ["custom_stock_unit", payload.customStockUnit] },
       { sql, params: ["business_mode", payload.businessMode] },
       { sql, params: ["business_mode_custom", JSON.stringify(payload.customCapabilities)] },
+    ]);
+    return { success: true };
+  });
+  router.secure("settings:getTaxConfig", "pos:use", emptyPayload, async () => {
+    const rows = await db.all("SELECT key, value FROM settings WHERE key IN (?, ?)", ["tax_enabled", "tax_rate_default"]);
+    const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+    return {
+      taxEnabled: values.tax_enabled === "true",
+      defaultTaxRate: Number(values.tax_rate_default || 0) || 0,
+    };
+  });
+  router.secure("settings:setTaxConfig", "settings:edit", (payload) => {
+    assertExactKeys(payload, ["taxEnabled", "defaultTaxRate"]);
+    return {
+      taxEnabled: readBoolean(payload.taxEnabled, "taxEnabled"),
+      defaultTaxRate: readNumber(payload.defaultTaxRate ?? 0, "defaultTaxRate", { min: 0, max: 100 }),
+    };
+  }, async ({ payload }) => {
+    const sql = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP";
+    await db.transaction([
+      { sql, params: ["tax_enabled", payload.taxEnabled ? "true" : "false"] },
+      { sql, params: ["tax_rate_default", String(payload.defaultTaxRate)] },
     ]);
     return { success: true };
   });
@@ -355,23 +396,57 @@ function registerApplicationIpc({
     params.push(payload.limit, payload.offset); return db.all(`${sql} GROUP BY o.id ORDER BY o.created_at DESC LIMIT ? OFFSET ?`, params);
   });
   router.secure("orders:getDetails", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, async ({ payload, session }) => {
-    const order = await db.get("SELECT o.id,o.customer_name AS customerName,o.total,o.status,o.created_at AS createdAt,o.subtotal,o.discount,o.tax,o.payment_method AS paymentMethod,o.store_credit_used AS storeCreditUsed,o.original_order_id AS originalOrderId,o.returned_items_json AS returnedItemsJson FROM orders o WHERE o.id=? AND o.store_id=?", [payload.orderId, session.storeId]);
+    const order = await db.get("SELECT o.id,o.customer_name AS customerName,o.total,o.status,o.created_at AS createdAt,o.subtotal,o.discount,o.tax,o.payment_method AS paymentMethod,o.store_credit_used AS storeCreditUsed,o.credit_balance_due AS creditBalanceDue,o.shift_id AS shiftId,o.original_order_id AS originalOrderId,o.returned_items_json AS returnedItemsJson FROM orders o WHERE o.id=? AND o.store_id=?", [payload.orderId, session.storeId]);
     if (!order) return null;
-    const items = await db.all("SELECT oi.id,oi.product_id AS productId,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,oi.quantity,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
+    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,oi.quantity,oi.discount_amount AS discountAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
+    const payments = await db.all("SELECT id,method,amount,reference,created_at AS createdAt FROM order_payments WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
     let returnedItems; try { returnedItems = order.returnedItemsJson ? JSON.parse(order.returnedItemsJson) : undefined; } catch { returnedItems = undefined; }
-    return { ...order, items, returnedItems };
+    return { ...order, items, payments, returnedItems };
   });
   router.secure("orders:getReturns", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, ({ payload, session }) => db.all("SELECT * FROM returns WHERE order_id=? AND store_id=? ORDER BY created_at DESC", [payload.orderId, session.storeId]));
   router.secure("orders:create", "pos:use", (payload) => {
-    assertExactKeys(payload, ["requestId", "orderId", "customerId", "customerName", "paymentMethod", "discountType", "discountValue", "taxEnabled", "storeCreditUsed", "items"]);
+    assertExactKeys(payload, ["requestId", "orderId", "customerId", "customerName", "paymentMethod", "payments", "discountType", "discountValue", "taxEnabled", "storeCreditUsed", "items"]);
     return {
       requestId: id(payload.requestId, "requestId"), orderId: id(payload.orderId, "orderId"), customerId: payload.customerId ? id(payload.customerId, "customerId") : null, customerName: optionalString(payload.customerName, "customerName", 160),
-      paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi"]), discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }),
+      paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi"]),
+      ...(payload.payments !== undefined ? { payments: readArray(payload.payments, "payments", { min: 1, max: 10 }).map(validateOrderPayment) } : {}),
+      discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }),
       taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled"), storeCreditUsed: readNumber(payload.storeCreditUsed ?? 0, "storeCreditUsed", { min: 0 }), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem),
     };
   }, async ({ payload, session }) => {
     return createOrder(db, { ...payload, storeId: session.storeId, staffId: session.id });
   });
+
+  router.secure("shifts:getActive", "pos:use", emptyPayload, ({ session }) => shiftService.getActiveShift(db, session.storeId));
+  router.secure("shifts:open", "pos:use", (payload) => {
+    assertExactKeys(payload, ["openingCash", "notes"]);
+    return { openingCash: readNumber(Number(payload.openingCash ?? 0), "openingCash", { min: 0, max: 1_000_000_000 }), notes: optionalString(payload.notes, "notes", 500) };
+  }, ({ payload, session }) => shiftService.openShift(db, { storeId: session.storeId, staffId: session.id, ...payload }));
+  router.secure("shifts:addDrawerEvent", "pos:use", (payload) => {
+    assertExactKeys(payload, ["shiftId", "type", "amount", "reason"]);
+    return {
+      shiftId: id(payload.shiftId, "shiftId"),
+      type: readEnum(payload.type, "type", ["cash_in", "paid_out"]),
+      amount: readNumber(Number(payload.amount), "amount", { min: 0.01, max: 1_000_000_000 }),
+      reason: optionalString(payload.reason, "reason", 300),
+    };
+  }, ({ payload, session }) => shiftService.addDrawerEvent(db, { storeId: session.storeId, staffId: session.id, ...payload }));
+  router.secure("shifts:getSummary", "pos:use", (payload) => {
+    assertExactKeys(payload, ["shiftId"]);
+    return { shiftId: id(payload.shiftId, "shiftId") };
+  }, ({ payload, session }) => shiftService.getShiftSummary(db, { storeId: session.storeId, shiftId: payload.shiftId }));
+  router.secure("shifts:close", "pos:use", (payload) => {
+    assertExactKeys(payload, ["shiftId", "countedCash", "notes"]);
+    return {
+      shiftId: id(payload.shiftId, "shiftId"),
+      countedCash: readNumber(Number(payload.countedCash ?? 0), "countedCash", { min: 0, max: 1_000_000_000 }),
+      notes: optionalString(payload.notes, "notes", 500),
+    };
+  }, ({ payload, session }) => shiftService.closeShift(db, { storeId: session.storeId, staffId: session.id, ...payload }));
+  router.secure("shifts:list", "reports:view", (payload) => {
+    const dates = validateDateRange(payload || {}, ["limit"]);
+    return { ...dates, limit: readNumber(payload?.limit ?? 50, "limit", { integer: true, min: 1, max: 200 }) };
+  }, ({ payload, session }) => shiftService.listShifts(db, { storeId: session.storeId, ...payload }));
   router.secure("returns:create", "returns:process", (payload) => {
     assertExactKeys(payload, ["requestId", "returnId", "orderId", "balanceOutcome", "items"]);
     return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), orderId: id(payload.orderId, "orderId"), balanceOutcome: readEnum(payload.balanceOutcome || "cash_refund", "balanceOutcome", ["cash_refund", "store_credit"]), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem) };

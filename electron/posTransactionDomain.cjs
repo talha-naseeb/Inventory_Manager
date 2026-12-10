@@ -64,6 +64,52 @@ function setting(db, key, fallback) {
   return row?.value ?? fallback;
 }
 
+function getActiveShiftId(db, storeId) {
+  try {
+    const row = db.prepare("SELECT id FROM shifts WHERE store_id=? AND status='open' ORDER BY opened_at DESC LIMIT 1").get(storeId);
+    return row ? row.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePayments(payments, fallbackMethod, totalMinor, customerId) {
+  if (!Array.isArray(payments) || payments.length === 0) {
+    if (!PAYMENT_METHODS.has(fallbackMethod)) throw new PosDomainError("INVALID_PAYMENT_METHOD", "Unsupported payment method");
+    return {
+      paymentMethod: fallbackMethod,
+      rows: totalMinor > 0 ? [{ id: crypto.randomUUID(), method: fallbackMethod, amountMinor: totalMinor, reference: null }] : [],
+      paidMinor: totalMinor,
+      changeDueMinor: 0,
+      creditBalanceDueMinor: 0,
+    };
+  }
+  if (payments.length > 10) throw new PosDomainError("INVALID_PAYMENTS", "Too many split payment rows");
+  const rows = payments.map((p, index) => {
+    const method = String(p?.method || "").trim();
+    if (!PAYMENT_METHODS.has(method) || method === "mixed") {
+      throw new PosDomainError("INVALID_PAYMENT_METHOD", `Unsupported payment method on split row ${index + 1}`);
+    }
+    const amountMinor = toMinor(p?.amount);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+      throw new PosDomainError("INVALID_PAYMENT_AMOUNT", `Payment row ${index + 1} must be greater than zero`);
+    }
+    const reference = typeof p?.reference === "string" && p.reference.trim() ? p.reference.trim().slice(0, 120) : null;
+    return { id: crypto.randomUUID(), method, amountMinor, reference };
+  });
+  const paidMinor = rows.reduce((sum, r) => sum + r.amountMinor, 0);
+  if (paidMinor < totalMinor && !customerId) {
+    throw new PosDomainError("INSUFFICIENT_PAYMENT", "Walk-in cash customer must pay the full order total");
+  }
+  const creditBalanceDueMinor = Math.max(0, totalMinor - paidMinor);
+  const changeDueMinor = Math.max(0, paidMinor - totalMinor);
+  const distinctMethods = new Set(rows.map((r) => r.method));
+  const paymentMethod = distinctMethods.size > 1 || (creditBalanceDueMinor > 0 && paidMinor > 0)
+    ? "mixed"
+    : rows[0].method;
+  return { paymentMethod, rows, paidMinor, changeDueMinor, creditBalanceDueMinor };
+}
+
 function calculateSaleLines(db, { storeId, items, discountType = "fixed", discountValue = 0, taxEnabled = false }) {
   if (!Array.isArray(items) || items.length === 0 || items.length > 500) {
     throw new PosDomainError("INVALID_ITEMS", "Sale must include between 1 and 500 items");
@@ -71,21 +117,52 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
 
   const requestedStock = new Map();
   const lines = items.map((input, index) => {
+    const isCustom = Boolean(input.isCustom || input.is_custom);
+    const itemQuantity = quantity(input.quantity, `Quantity for item ${index + 1}`);
+    const rawLineDiscount = Number(input.discountAmount ?? input.discount_amount ?? 0);
+    if (!Number.isFinite(rawLineDiscount) || rawLineDiscount < 0) {
+      throw new PosDomainError("INVALID_DISCOUNT", `Item ${index + 1} discount must be non-negative`);
+    }
+
+    if (isCustom) {
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      if (!name || name.length > 160) throw new PosDomainError("INVALID_ITEMS", `Custom item ${index + 1} requires a name`);
+      const priceMinor = toMinor(input.price);
+      if (!Number.isSafeInteger(priceMinor) || priceMinor < 0) {
+        throw new PosDomainError("INVALID_PRICE", `Custom item ${index + 1} price must be valid`);
+      }
+      const lineSubtotalMinor = Math.round(priceMinor * itemQuantity);
+      const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
+      return {
+        id: crypto.randomUUID(), productId: null, isCustom: true, name, quantity: itemQuantity,
+        priceType: "retail", unit: "item", priceMinor,
+        trackStock: false,
+        lineSubtotalMinor,
+        itemDiscountMinor,
+        taxExempt: Boolean(input.taxExempt),
+        taxRate: 0,
+        availableStock: 0,
+      };
+    }
+
     const productId = requiredId(input.productId || input.product_id, `items[${index}].productId`);
     const priceType = input.priceType || input.price_type || "retail";
     if (!PRICE_TYPES.has(priceType)) throw new PosDomainError("INVALID_PRICE_TYPE", `Invalid price type for item ${index + 1}`);
-    const itemQuantity = quantity(input.quantity, `Quantity for item ${index + 1}`);
     const product = db.prepare("SELECT id,name,stock,unit,price,wholesale_price,price_minor,wholesale_price_minor,tax_rate,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     if (!product) throw new PosDomainError("PRODUCT_NOT_FOUND", `Product ${productId} was not found`);
     requestedStock.set(productId, (requestedStock.get(productId) || 0) + itemQuantity);
     const priceMinor = priceType === "wholesale"
       ? authoritativeMinor(product, "wholesale_price_minor", "wholesale_price")
       : authoritativeMinor(product, "price_minor", "price");
+    const lineSubtotalMinor = Math.round(priceMinor * itemQuantity);
+    const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
     return {
-      id: crypto.randomUUID(), productId, name: product.name, quantity: itemQuantity,
+      id: crypto.randomUUID(), productId, isCustom: false, name: product.name, quantity: itemQuantity,
       priceType, unit: product.unit || null, priceMinor,
       trackStock: product.track_stock !== 0,
-      lineSubtotalMinor: Math.round(priceMinor * itemQuantity),
+      lineSubtotalMinor,
+      itemDiscountMinor,
+      taxExempt: Boolean(input.taxExempt),
       taxRate: Number(product.tax_rate || 0),
       availableStock: Number(product.stock || 0),
     };
@@ -99,26 +176,34 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
   }
 
   const subtotalMinor = lines.reduce((sum, line) => sum + line.lineSubtotalMinor, 0);
+  const totalItemDiscountMinor = lines.reduce((sum, line) => sum + line.itemDiscountMinor, 0);
+  const netAfterItemDiscountMinor = Math.max(0, subtotalMinor - totalItemDiscountMinor);
+
   if (!["fixed", "percent"].includes(discountType)) throw new PosDomainError("INVALID_DISCOUNT", "Discount type must be fixed or percent");
   const normalizedDiscount = Number(discountValue || 0);
   if (!Number.isFinite(normalizedDiscount) || normalizedDiscount < 0 || (discountType === "percent" && normalizedDiscount > 100)) {
     throw new PosDomainError("INVALID_DISCOUNT", "Discount must be a valid non-negative amount; percentage cannot exceed 100");
   }
-  const discountMinor = Math.min(subtotalMinor, discountType === "percent" ? Math.round(subtotalMinor * normalizedDiscount / 100) : toMinor(normalizedDiscount));
+  const cartDiscountMinor = Math.min(
+    netAfterItemDiscountMinor,
+    discountType === "percent" ? Math.round(netAfterItemDiscountMinor * normalizedDiscount / 100) : toMinor(normalizedDiscount),
+  );
+  const discountMinor = totalItemDiscountMinor + cartDiscountMinor;
   const configuredTaxEnabled = setting(db, "tax_enabled", "false") === "true";
   const applyTax = Boolean(taxEnabled) && configuredTaxEnabled;
   const defaultTaxRate = Number(setting(db, "tax_rate_default", "0")) || 0;
-  let allocatedDiscount = 0;
+  let allocatedCartDiscount = 0;
   let taxMinor = 0;
   lines.forEach((line, index) => {
-    const lineDiscount = index === lines.length - 1
-      ? discountMinor - allocatedDiscount
-      : Math.round(discountMinor * line.lineSubtotalMinor / Math.max(1, subtotalMinor));
-    allocatedDiscount += lineDiscount;
-    line.discountMinor = lineDiscount;
-    line.taxRate = applyTax ? (line.taxRate || defaultTaxRate) : 0;
-    line.taxMinor = Math.round(Math.max(0, line.lineSubtotalMinor - lineDiscount) * line.taxRate / 100);
-    line.totalMinor = line.lineSubtotalMinor - lineDiscount + line.taxMinor;
+    const lineNet = Math.max(0, line.lineSubtotalMinor - line.itemDiscountMinor);
+    const cartShare = index === lines.length - 1
+      ? cartDiscountMinor - allocatedCartDiscount
+      : Math.round(cartDiscountMinor * lineNet / Math.max(1, netAfterItemDiscountMinor));
+    allocatedCartDiscount += cartShare;
+    line.discountMinor = line.itemDiscountMinor + cartShare;
+    line.taxRate = applyTax && !line.taxExempt ? (line.taxRate || defaultTaxRate) : 0;
+    line.taxMinor = Math.round(Math.max(0, line.lineSubtotalMinor - line.discountMinor) * line.taxRate / 100);
+    line.totalMinor = line.lineSubtotalMinor - line.discountMinor + line.taxMinor;
     taxMinor += line.taxMinor;
   });
   return { lines, subtotalMinor, discountMinor, taxMinor, totalBeforeCreditMinor: subtotalMinor - discountMinor + taxMinor };
@@ -126,11 +211,12 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
 
 function applyStockSale(db, storeId, staffId, orderId, lines, actionType = "sale") {
   const totals = new Map();
-  for (const line of lines) totals.set(line.productId, (totals.get(line.productId) || 0) + line.quantity);
+  for (const line of lines) {
+    if (line.isCustom || !line.productId || !line.trackStock) continue;
+    totals.set(line.productId, (totals.get(line.productId) || 0) + line.quantity);
+  }
   const logs = [];
   for (const [productId, soldQuantity] of totals) {
-    const line = lines.find((item) => item.productId === productId);
-    if (line && !line.trackStock) continue; // menu dishes: made to order, no stock movement
     const product = db.prepare("SELECT name,stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     const previousStock = Number(product.stock);
     const info = db.prepare("UPDATE products SET stock=stock-? WHERE id=? AND store_id=? AND stock>=?").run(soldQuantity, productId, storeId, soldQuantity);
@@ -143,20 +229,29 @@ function applyStockSale(db, storeId, staffId, orderId, lines, actionType = "sale
   return logs;
 }
 
-function insertOrder(db, input, sale, totalMinor, storeCreditMinor = 0, originalOrderId = null, returnedItems = null) {
-  db.prepare(`INSERT INTO orders (id,store_id,customer_id,customer_name,subtotal,discount,tax,total,payment_method,store_credit_used,status,staff_id,original_order_id,returned_items_json,subtotal_minor,discount_minor,tax_minor,total_minor,store_credit_used_minor)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+function insertOrder(db, input, sale, totalMinor, storeCreditMinor = 0, originalOrderId = null, returnedItems = null, paymentInfo = null) {
+  const shiftId = input.shiftId ?? getActiveShiftId(db, input.storeId);
+  const creditDueMinor = paymentInfo?.creditBalanceDueMinor || 0;
+  db.prepare(`INSERT INTO orders (id,store_id,customer_id,customer_name,subtotal,discount,tax,total,payment_method,store_credit_used,status,staff_id,original_order_id,returned_items_json,subtotal_minor,discount_minor,tax_minor,total_minor,store_credit_used_minor,shift_id,credit_balance_due,credit_balance_due_minor)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     input.orderId, input.storeId, input.customerId || null, input.customerName || null,
     fromMinor(sale.subtotalMinor), fromMinor(sale.discountMinor), fromMinor(sale.taxMinor), fromMinor(totalMinor), input.paymentMethod,
     fromMinor(storeCreditMinor), "completed", input.staffId || null, originalOrderId, returnedItems ? JSON.stringify(returnedItems) : null,
-    sale.subtotalMinor, sale.discountMinor, sale.taxMinor, totalMinor, storeCreditMinor,
+    sale.subtotalMinor, sale.discountMinor, sale.taxMinor, totalMinor, storeCreditMinor, shiftId, fromMinor(creditDueMinor), creditDueMinor,
   );
-  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor,discount_amount,discount_amount_minor,is_custom)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const line of sale.lines) insertItem.run(
     line.id, input.storeId, input.orderId, line.productId, line.name, fromMinor(line.priceMinor), line.quantity,
     fromMinor(line.totalMinor), line.priceType, line.unit, line.taxRate, fromMinor(line.taxMinor), line.priceMinor, line.totalMinor, line.taxMinor,
+    fromMinor(line.itemDiscountMinor || 0), line.itemDiscountMinor || 0, line.isCustom ? 1 : 0,
   );
+  if (paymentInfo && Array.isArray(paymentInfo.rows) && paymentInfo.rows.length > 0) {
+    const insertPayment = db.prepare(`INSERT INTO order_payments (id,store_id,order_id,method,amount,amount_minor,reference) VALUES (?,?,?,?,?,?,?)`);
+    for (const row of paymentInfo.rows) {
+      insertPayment.run(row.id, input.storeId, input.orderId, row.method, fromMinor(row.amountMinor), row.amountMinor, row.reference || null);
+    }
+  }
 }
 
 function checkout(db, payload) {
@@ -165,8 +260,8 @@ function checkout(db, payload) {
   const orderId = requiredId(payload.orderId || payload.id || requestId, "orderId");
   const replay = getSavedResult(db, storeId, requestId, "checkout");
   if (replay) return replay;
-  const paymentMethod = payload.paymentMethod || payload.payment_method || "cash";
-  if (!PAYMENT_METHODS.has(paymentMethod)) throw new PosDomainError("INVALID_PAYMENT_METHOD", "Unsupported payment method");
+  const requestedPaymentMethod = payload.paymentMethod || payload.payment_method || "cash";
+  const customerId = payload.customerId || payload.customer_id || null;
   const sale = calculateSaleLines(db, {
     storeId, items: payload.items, discountType: payload.discountType || "fixed",
     discountValue: payload.discountValue || 0, taxEnabled: payload.taxEnabled,
@@ -174,22 +269,38 @@ function checkout(db, payload) {
   let storeCreditMinor = toMinor(payload.storeCreditUsed || payload.store_credit_used || 0);
   if (storeCreditMinor < 0 || storeCreditMinor > sale.totalBeforeCreditMinor) throw new PosDomainError("INVALID_STORE_CREDIT", "Store credit exceeds the sale total");
   if (storeCreditMinor > 0) {
-    if (!payload.customerId && !payload.customer_id) throw new PosDomainError("CUSTOMER_REQUIRED", "Store credit requires a saved customer");
-    const customer = db.prepare("SELECT store_credit_balance_minor,store_credit_balance FROM customers WHERE id=? AND store_id=?").get(payload.customerId || payload.customer_id, storeId);
+    if (!customerId) throw new PosDomainError("CUSTOMER_REQUIRED", "Store credit requires a saved customer");
+    const customer = db.prepare("SELECT store_credit_balance_minor,store_credit_balance FROM customers WHERE id=? AND store_id=?").get(customerId, storeId);
     const balance = authoritativeMinor(customer, "store_credit_balance_minor", "store_credit_balance");
     if (!customer || balance < storeCreditMinor) throw new PosDomainError("INSUFFICIENT_STORE_CREDIT", "Customer store credit is insufficient");
     const nextBalance = balance - storeCreditMinor;
-    db.prepare("UPDATE customers SET store_credit_balance=?,store_credit_balance_minor=? WHERE id=? AND store_id=?").run(fromMinor(nextBalance), nextBalance, payload.customerId || payload.customer_id, storeId);
+    db.prepare("UPDATE customers SET store_credit_balance=?,store_credit_balance_minor=? WHERE id=? AND store_id=?").run(fromMinor(nextBalance), nextBalance, customerId, storeId);
   }
   const totalMinor = sale.totalBeforeCreditMinor - storeCreditMinor;
-  const orderInput = { orderId, storeId, staffId: payload.staffId || payload.staff_id, customerId: payload.customerId || payload.customer_id, customerName: payload.customerName || payload.customer_name, paymentMethod };
-  insertOrder(db, orderInput, sale, totalMinor, storeCreditMinor);
+  const paymentInfo = normalizePayments(payload.payments, requestedPaymentMethod, totalMinor, customerId);
+  const shiftId = getActiveShiftId(db, storeId);
+  const orderInput = { orderId, storeId, staffId: payload.staffId || payload.staff_id, customerId, customerName: payload.customerName || payload.customer_name, paymentMethod: paymentInfo.paymentMethod, shiftId };
+  insertOrder(db, orderInput, sale, totalMinor, storeCreditMinor, null, null, paymentInfo);
+  if (paymentInfo.creditBalanceDueMinor > 0 && customerId) {
+    const customer = db.prepare("SELECT store_credit_balance,store_credit_balance_minor FROM customers WHERE id=? AND store_id=?").get(customerId, storeId);
+    if (!customer) throw new PosDomainError("CUSTOMER_NOT_FOUND", "Customer not found for partial credit balance");
+    const nextBalanceMinor = authoritativeMinor(customer, "store_credit_balance_minor", "store_credit_balance") - paymentInfo.creditBalanceDueMinor;
+    db.prepare("UPDATE customers SET store_credit_balance=?,store_credit_balance_minor=? WHERE id=? AND store_id=?").run(fromMinor(nextBalanceMinor), nextBalanceMinor, customerId, storeId);
+    db.prepare("INSERT INTO customer_credit_logs (id,store_id,customer_id,source_type,source_id,order_id,amount,balance_after,note,amount_minor,balance_after_minor) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run(crypto.randomUUID(), storeId, customerId, "partial_payment_credit", orderId, orderId, fromMinor(-paymentInfo.creditBalanceDueMinor), fromMinor(nextBalanceMinor), `Unpaid balance on Order #${String(orderId).slice(0, 8)}`, -paymentInfo.creditBalanceDueMinor, nextBalanceMinor);
+  }
   const inventoryLogs = applyStockSale(db, storeId, orderInput.staffId, orderId, sale.lines);
-  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
-  const result = { id: orderId, orderId, success: true, items, subtotal: fromMinor(sale.subtotalMinor), discount: fromMinor(sale.discountMinor), tax: fromMinor(sale.taxMinor), total: fromMinor(totalMinor), storeCreditUsed: fromMinor(storeCreditMinor), paymentMethod };
+  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, isCustom: line.isCustom, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, discountAmount: fromMinor(line.itemDiscountMinor || 0), total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
+  const payments = paymentInfo.rows.map((row) => ({ id: row.id, method: row.method, amount: fromMinor(row.amountMinor), reference: row.reference }));
+  const result = {
+    id: orderId, orderId, success: true, items, payments,
+    subtotal: fromMinor(sale.subtotalMinor), discount: fromMinor(sale.discountMinor), tax: fromMinor(sale.taxMinor), total: fromMinor(totalMinor),
+    storeCreditUsed: fromMinor(storeCreditMinor), creditBalanceDue: fromMinor(paymentInfo.creditBalanceDueMinor), changeDue: fromMinor(paymentInfo.changeDueMinor),
+    paymentMethod: paymentInfo.paymentMethod, shiftId,
+  };
   queue(db, storeId, "ORDER_CREATE", orderId, { ...result, id: orderId, customer_id: orderInput.customerId, customer_name: orderInput.customerName, staff_id: orderInput.staffId, items });
   for (const log of inventoryLogs) queue(db, storeId, "INVENTORY_ADJUST", log.id, log);
-  audit(db, storeId, orderInput.staffId, "checkout.completed", "order", orderId, { totalMinor, itemCount: items.length, paymentMethod });
+  audit(db, storeId, orderInput.staffId, "checkout.completed", "order", orderId, { totalMinor, itemCount: items.length, paymentMethod: paymentInfo.paymentMethod, splitCount: payments.length, creditBalanceDueMinor: paymentInfo.creditBalanceDueMinor });
   saveResult(db, { storeId, requestId, operation: "checkout", entityId: orderId, result });
   return result;
 }
@@ -236,7 +347,10 @@ function returnAllocation(db, storeId, orderId, requestedItems) {
 
 function addReturnedStock(db, storeId, staffId, sourceId, allocations, actionType) {
   const grouped = new Map();
-  for (const line of allocations) grouped.set(line.productId, (grouped.get(line.productId) || 0) + line.quantity);
+  for (const line of allocations) {
+    if (!line.productId) continue; // custom non-inventory items have no stock to restock
+    grouped.set(line.productId, (grouped.get(line.productId) || 0) + line.quantity);
+  }
   const logs = [];
   for (const [productId, returnedQuantity] of grouped) {
     const product = db.prepare("SELECT stock,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
@@ -274,8 +388,9 @@ function recordReturn(db, payload) {
   const returnValueMinor = allocations.reduce((sum, line) => sum + Math.round(line.priceMinor * line.quantity), 0);
   const items = allocations.map((line) => ({ ...line, price: fromMinor(line.priceMinor), total: fromMinor(Math.round(line.priceMinor * line.quantity)) }));
   const inventoryLogs = addReturnedStock(db, storeId, payload.staffId, returnId, allocations, "return");
-  db.prepare("INSERT INTO returns (id,store_id,order_id,return_value,return_value_minor,items_json,status,balance_outcome,amount_due,amount_due_minor,remaining_balance,remaining_balance_minor) VALUES (?,?,?,?,?,?,'completed',?,0,0,0,0)")
-    .run(returnId, storeId, orderId, fromMinor(returnValueMinor), returnValueMinor, JSON.stringify(items), balanceOutcome);
+  const shiftId = getActiveShiftId(db, storeId);
+  db.prepare("INSERT INTO returns (id,store_id,order_id,return_value,return_value_minor,items_json,status,balance_outcome,amount_due,amount_due_minor,remaining_balance,remaining_balance_minor,shift_id) VALUES (?,?,?,?,?,?,'completed',?,0,0,0,0,?)")
+    .run(returnId, storeId, orderId, fromMinor(returnValueMinor), returnValueMinor, JSON.stringify(items), balanceOutcome, shiftId);
   const status = orderReturnStatus(db, storeId, orderId, purchased);
   db.prepare("UPDATE orders SET status=? WHERE id=? AND store_id=?").run(status, orderId, storeId);
   let customerCreditLog = null;
@@ -321,11 +436,13 @@ function exchange(db, payload) {
   const effectiveOutcome = amountDueMinor > 0 ? "extra_paid" : remainingBalanceMinor > 0 ? balanceOutcome : "none";
   if (remainingBalanceMinor > 0 && !["cash_refund", "store_credit"].includes(effectiveOutcome)) throw new PosDomainError("BALANCE_OUTCOME_REQUIRED", "Choose cash refund or store credit for the remaining exchange balance");
   if (remainingBalanceMinor > 0 && effectiveOutcome === "store_credit" && !order.customer_id) throw new PosDomainError("CUSTOMER_REQUIRED", "Store credit requires a saved customer");
-  const orderInput = { orderId: replacementOrderId, storeId, staffId: payload.staffId, customerId: order.customer_id, customerName: order.customer_name, paymentMethod: amountDueMinor > 0 ? paymentMethod : "exchange" };
-  insertOrder(db, orderInput, sale, amountDueMinor, Math.min(returnCreditMinor, sale.totalBeforeCreditMinor), originalOrderId, returnedItems);
+  const shiftId = getActiveShiftId(db, storeId);
+  const orderInput = { orderId: replacementOrderId, storeId, staffId: payload.staffId, customerId: order.customer_id, customerName: order.customer_name, paymentMethod: amountDueMinor > 0 ? paymentMethod : "exchange", shiftId };
+  const paymentInfo = amountDueMinor > 0 ? normalizePayments(null, paymentMethod, amountDueMinor, order.customer_id) : null;
+  insertOrder(db, orderInput, sale, amountDueMinor, Math.min(returnCreditMinor, sale.totalBeforeCreditMinor), originalOrderId, returnedItems, paymentInfo);
   const saleLogs = applyStockSale(db, storeId, payload.staffId, replacementOrderId, sale.lines, "exchange_sale");
-  db.prepare("INSERT INTO returns (id,store_id,order_id,replacement_order_id,return_value,return_value_minor,items_json,status,balance_outcome,amount_due,amount_due_minor,remaining_balance,remaining_balance_minor) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?)")
-    .run(returnId, storeId, originalOrderId, replacementOrderId, fromMinor(returnCreditMinor), returnCreditMinor, JSON.stringify(returnedItems), effectiveOutcome, fromMinor(amountDueMinor), amountDueMinor, fromMinor(remainingBalanceMinor), remainingBalanceMinor);
+  db.prepare("INSERT INTO returns (id,store_id,order_id,replacement_order_id,return_value,return_value_minor,items_json,status,balance_outcome,amount_due,amount_due_minor,remaining_balance,remaining_balance_minor,shift_id) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,?)")
+    .run(returnId, storeId, originalOrderId, replacementOrderId, fromMinor(returnCreditMinor), returnCreditMinor, JSON.stringify(returnedItems), effectiveOutcome, fromMinor(amountDueMinor), amountDueMinor, fromMinor(remainingBalanceMinor), remainingBalanceMinor, shiftId);
   const originalStatus = orderReturnStatus(db, storeId, originalOrderId, purchased);
   db.prepare("UPDATE orders SET status=? WHERE id=? AND store_id=?").run(originalStatus, originalOrderId, storeId);
   let customerCreditLog = null;
