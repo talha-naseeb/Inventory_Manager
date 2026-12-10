@@ -63,7 +63,46 @@ html.dark {
   color-scheme: dark;
 }
 
-/* ── Dark mode for react-date-range picker ── */
+/* ── Light & Dark mode for react-date-range picker ── */
+.rdrDateRangePickerWrapper {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.rdrStaticRangeLabel,
+.rdrInputRange span,
+.rdrMonthName,
+.rdrWeekDay {
+  color: #334155 !important;
+}
+
+.rdrDayNumber span {
+  color: #0f172a !important;
+}
+
+.rdrDayPassive .rdrDayNumber span {
+  color: #94a3b8 !important;
+}
+
+.rdrDaySelected .rdrDayNumber span,
+.rdrStartEdge ~ .rdrDayNumber span,
+.rdrEndEdge ~ .rdrDayNumber span,
+.rdrInRange ~ .rdrDayNumber span {
+  color: #ffffff !important;
+}
+
+@media (max-width: 640px) {
+  .rdrDefinedRangesWrapper {
+    width: 100% !important;
+    border-right: none !important;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .rdrStaticRanges {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .dark .rdrCalendarWrapper,
 .dark .rdrDateRangePickerWrapper,
 .dark .rdrDefinedRangesWrapper,
