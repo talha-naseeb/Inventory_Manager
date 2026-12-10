@@ -87,7 +87,7 @@ function normalizePayments(payments, fallbackMethod, totalMinor, customerId) {
   if (payments.length > 10) throw new PosDomainError("INVALID_PAYMENTS", "Too many split payment rows");
   const rows = payments.map((p, index) => {
     const method = String(p?.method || "").trim();
-    if (!PAYMENT_METHODS.has(method) || method === "mixed") {
+    if (!PAYMENT_METHODS.has(method) || method === "mixed" || method === "credit") {
       throw new PosDomainError("INVALID_PAYMENT_METHOD", `Unsupported payment method on split row ${index + 1}`);
     }
     const amountMinor = toMinor(p?.amount);
@@ -103,11 +103,27 @@ function normalizePayments(payments, fallbackMethod, totalMinor, customerId) {
   }
   const creditBalanceDueMinor = Math.max(0, totalMinor - paidMinor);
   const changeDueMinor = Math.max(0, paidMinor - totalMinor);
-  const distinctMethods = new Set(rows.map((r) => r.method));
+  // Deduct change given back from cash rows (or last row) so order_payments stores net cash kept
+  if (changeDueMinor > 0) {
+    let remainingChange = changeDueMinor;
+    for (let i = rows.length - 1; i >= 0 && remainingChange > 0; i -= 1) {
+      if (rows[i].method !== "cash") continue;
+      const deduct = Math.min(rows[i].amountMinor, remainingChange);
+      rows[i].amountMinor -= deduct;
+      remainingChange -= deduct;
+    }
+    for (let i = rows.length - 1; i >= 0 && remainingChange > 0; i -= 1) {
+      const deduct = Math.min(rows[i].amountMinor, remainingChange);
+      rows[i].amountMinor -= deduct;
+      remainingChange -= deduct;
+    }
+  }
+  const netRows = rows.filter((r) => r.amountMinor > 0);
+  const distinctMethods = new Set(netRows.map((r) => r.method));
   const paymentMethod = distinctMethods.size > 1 || (creditBalanceDueMinor > 0 && paidMinor > 0)
     ? "mixed"
-    : rows[0].method;
-  return { paymentMethod, rows, paidMinor, changeDueMinor, creditBalanceDueMinor };
+    : (netRows[0]?.method || rows[0].method);
+  return { paymentMethod, rows: netRows, paidMinor, changeDueMinor, creditBalanceDueMinor };
 }
 
 function calculateSaleLines(db, { storeId, items, discountType = "fixed", discountValue = 0, taxEnabled = false }) {
@@ -308,7 +324,7 @@ function checkout(db, payload) {
 function returnAllocation(db, storeId, orderId, requestedItems) {
   const order = db.prepare("SELECT id,customer_id,customer_name,status FROM orders WHERE id=? AND store_id=?").get(orderId, storeId);
   if (!order) throw new PosDomainError("ORDER_NOT_FOUND", "Original order was not found");
-  const purchased = db.prepare("SELECT id,product_id,name,quantity,price,price_minor,unit,price_type FROM order_items WHERE order_id=? AND store_id=? ORDER BY created_at,id").all(orderId, storeId);
+  const purchased = db.prepare("SELECT id,product_id,name,quantity,price,price_minor,total,total_minor,discount_amount_minor,unit,price_type FROM order_items WHERE order_id=? AND store_id=? ORDER BY created_at,id").all(orderId, storeId);
   if (purchased.length === 0) throw new PosDomainError("NO_RETURNABLE_ITEMS", "Original order has no returnable items");
   const already = new Map();
   for (const row of db.prepare("SELECT items_json FROM returns WHERE order_id=? AND store_id=? AND status='completed'").all(orderId, storeId)) {
@@ -333,7 +349,13 @@ function returnAllocation(db, storeId, orderId, requestedItems) {
       const available = Math.max(0, Number(row.quantity) - exactReturned - legacyReturned);
       const take = Math.min(available, remainingRequest);
       if (take > 0) {
-        allocations.push({ orderItemId: row.id, productId: row.product_id, name: row.name, quantity: take, priceMinor: authoritativeMinor(row, "price_minor", "price"), unit: row.unit || null, priceType: row.price_type || "retail" });
+        const grossUnitMinor = authoritativeMinor(row, "price_minor", "price");
+        const netTotalMinor = authoritativeMinor(row, "total_minor", "total");
+        const qty = Number(row.quantity || 1);
+        const effectiveUnitMinor = qty > 0 && netTotalMinor < Math.round(grossUnitMinor * qty)
+          ? Math.max(0, Math.round(netTotalMinor / qty))
+          : grossUnitMinor;
+        allocations.push({ orderItemId: row.id, productId: row.product_id, name: row.name, quantity: take, priceMinor: effectiveUnitMinor, unit: row.unit || null, priceType: row.price_type || "retail" });
         already.set(row.id, exactReturned + take);
         remainingRequest -= take;
       }

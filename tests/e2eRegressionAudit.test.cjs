@@ -211,11 +211,30 @@ test("E2E Regression & Audit Logs: full customer lifecycle via IPC boundary", as
   assert.equal(closed.shift.countedCash, 388);
   assert.equal(closed.shift.variance, -2);
 
-  // 9. Verify Reports -> Sales Summary splits cash & bank properly across mixed orders
+  // 9. Verify Dashboard, Brand Performance, Top Products, Sales Summary, and Staff Sales deduct returns/refunds!
+  // Gross orders: Order1 = 248 (198 Shirt + 50 Custom; 150 Cash + 80 Bank + 18 Credit), Order2 = 110 (110 Shirt; 110 Cash).
+  // Return on Order2: 1x Shirt refunded = 100 cash_refund.
+  const dash = await invoke(ownerSender, "reports:getDashboardStats", {});
+  assert.equal(dash.totalRevenue, 258); // 248 + 110 - 100
+
+  const brands = await invoke(ownerSender, "reports:getSalesByBrand", {});
+  const acme = brands.find((b) => b.brandName === "Acme");
+  assert.ok(acme, "Acme brand should appear in brand performance");
+  assert.equal(acme.revenue, 208); // 198 + 110 - 100
+
+  const topProds = await invoke(ownerSender, "reports:getTopProducts", { limit: 10 });
+  const shirtStat = topProds.find((p) => p.productName === "Cotton Shirt");
+  assert.equal(shirtStat.totalSold, 2); // 3 sold - 1 returned
+  assert.equal(shirtStat.revenue, 208);
+
   const summary = await invoke(ownerSender, "reports:getSalesSummary", {});
   assert.equal(summary.totalOrders, 2);
-  assert.equal(summary.cashSales, 260); // 150 from split order1 + 110 from cash order2
+  assert.equal(summary.totalRevenue, 258);
+  assert.equal(summary.cashSales, 160); // 150 + 110 - 100 cash refund
   assert.equal(summary.bankSales, 80);  // 80 from split order1
+
+  const staffSales = await invoke(ownerSender, "reports:getStaffSales", {});
+  assert.equal(staffSales[0].revenue, 258);
 
   // 10. Verify System Audit Logs surface login, orders, stock, AND audit_logs (shifts, drawer events, returns)
   const activityCount = await invoke(ownerSender, "activity:count");

@@ -118,7 +118,7 @@ function validateOrderItem(input, index) {
 function validateOrderPayment(input, index) {
   assertExactKeys(input, ["method", "amount", "reference"], `payments[${index}]`);
   return {
-    method: readEnum(input.method, `payments[${index}].method`, ["cash", "card", "bank", "credit", "upi"]),
+    method: readEnum(input.method, `payments[${index}].method`, ["cash", "card", "bank", "upi"]),
     amount: readNumber(Number(input.amount), `payments[${index}].amount`, { min: 0.01, max: 1_000_000_000 }),
     reference: optionalString(input.reference, `payments[${index}].reference`, 120),
   };
@@ -485,40 +485,150 @@ function registerApplicationIpc({
   });
 
   router.secure("reports:getDashboardStats", "reports:view", validateDateRange, async ({ payload, session }) => {
-    const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : ""; const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
-    const [revenue, orders, products, customers] = await Promise.all([db.get(`SELECT COALESCE(SUM(total),0) total FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]), db.get(`SELECT COUNT(*) count FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]), db.get("SELECT COUNT(*) count FROM products WHERE store_id=?", [session.storeId]), db.get("SELECT COUNT(*) count FROM customers WHERE store_id=?", [session.storeId])]);
-    return { totalRevenue: revenue?.total || 0, totalOrders: orders?.count || 0, activeProducts: products?.count || 0, totalCustomers: customers?.count || 0 };
+    const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
+    const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
+    const [revenue, refunds, orders, products, customers] = await Promise.all([
+      db.get(`SELECT COALESCE(SUM(total),0) total FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
+      db.get(`SELECT COALESCE(SUM(CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END),0) refunded FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
+      db.get(`SELECT COUNT(*) count FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
+      db.get("SELECT COUNT(*) count FROM products WHERE store_id=?", [session.storeId]),
+      db.get("SELECT COUNT(*) count FROM customers WHERE store_id=?", [session.storeId]),
+    ]);
+    return {
+      totalRevenue: Math.max(0, Number(revenue?.total || 0) - Number(refunds?.refunded || 0)),
+      totalOrders: orders?.count || 0,
+      activeProducts: products?.count || 0,
+      totalCustomers: customers?.count || 0,
+    };
   });
-  router.secure("reports:getSalesTrend", "reports:view", validateDateRange, ({ payload, session }) => { const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : ""; const params = payload.startDate ? [payload.startDate, payload.endDate] : []; return db.all(`SELECT strftime('%Y-%m-%d',created_at) date,SUM(total) sales,COUNT(id) orders FROM orders WHERE store_id=? ${filter} GROUP BY date ORDER BY date`, [session.storeId, ...params]); });
-  router.secure("reports:getSalesByBrand", "reports:view", validateDateRange, ({ payload, session }) => { const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : ""; const params = payload.startDate ? [payload.startDate, payload.endDate] : []; return db.all(`SELECT COALESCE(b.name,'Unbranded') brandName,COUNT(DISTINCT o.id) orderCount,COALESCE(SUM(oi.total),0) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id LEFT JOIN brands b ON p.brand_id=b.id WHERE o.store_id=? ${filter} GROUP BY b.id,b.name ORDER BY revenue DESC`, [session.storeId, ...params]); });
-  router.secure("reports:getTopProducts", "reports:view", (payload) => { const dates = validateDateRange(payload || {}, ["limit"]); return { ...dates, limit: readNumber(payload?.limit ?? 10, "limit", { integer: true, min: 1, max: 100 }) }; }, ({ payload, session }) => { const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : ""; const params = payload.startDate ? [payload.startDate, payload.endDate] : []; return db.all(`SELECT oi.name productName,SUM(oi.quantity) totalSold,SUM(oi.total) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id WHERE o.store_id=? ${filter} GROUP BY oi.product_id,oi.name ORDER BY totalSold DESC LIMIT ?`, [session.storeId, ...params, payload.limit]); });
+  router.secure("reports:getSalesTrend", "reports:view", validateDateRange, async ({ payload, session }) => {
+    const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
+    const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
+    const [salesRows, refundRows] = await Promise.all([
+      db.all(`SELECT strftime('%Y-%m-%d',created_at) date, COALESCE(SUM(total),0) sales, COUNT(id) orders FROM orders WHERE store_id=? ${filter} GROUP BY date ORDER BY date`, [session.storeId, ...params]),
+      db.all(`SELECT strftime('%Y-%m-%d',created_at) date, COALESCE(SUM(CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END),0) refunded FROM returns WHERE store_id=? AND status='completed' ${filter} GROUP BY date`, [session.storeId, ...params]),
+    ]);
+    const refundsByDate = new Map(refundRows.map((r) => [r.date, Number(r.refunded || 0)]));
+    return salesRows.map((r) => ({
+      date: r.date,
+      sales: Math.max(0, Number(r.sales || 0) - (refundsByDate.get(r.date) || 0)),
+      orders: r.orders,
+    }));
+  });
+  router.secure("reports:getSalesByBrand", "reports:view", validateDateRange, async ({ payload, session }) => {
+    const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
+    const rFilter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
+    const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
+    const [brandRows, returnRows, productBrands] = await Promise.all([
+      db.all(`SELECT COALESCE(b.name,'Unbranded') brandName, COUNT(DISTINCT o.id) orderCount, COALESCE(SUM(oi.total),0) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id LEFT JOIN products p ON oi.product_id=p.id LEFT JOIN brands b ON p.brand_id=b.id WHERE o.store_id=? ${filter} GROUP BY b.id,b.name ORDER BY revenue DESC`, [session.storeId, ...params]),
+      db.all(`SELECT items_json FROM returns WHERE store_id=? AND status='completed' ${rFilter}`, [session.storeId, ...params]),
+      db.all(`SELECT p.id, COALESCE(b.name,'Unbranded') brandName FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.store_id=?`, [session.storeId]),
+    ]);
+    const brandByProductId = new Map(productBrands.map((p) => [p.id, p.brandName]));
+    const returnedByBrand = new Map();
+    for (const row of returnRows) {
+      try {
+        for (const item of JSON.parse(row.items_json || "[]")) {
+          const bName = brandByProductId.get(item.productId || item.product_id) || "Unbranded";
+          const val = Number(item.total ?? (Number(item.price || 0) * Number(item.quantity || 0)));
+          returnedByBrand.set(bName, (returnedByBrand.get(bName) || 0) + val);
+        }
+      } catch { /* ignore malformed return JSON */ }
+    }
+    return brandRows
+      .map((r) => ({
+        ...r,
+        revenue: Math.max(0, Math.round((Number(r.revenue || 0) - (returnedByBrand.get(r.brandName) || 0)) * 100) / 100),
+      }))
+      .sort((a, b) => b.revenue - a.revenue);
+  });
+  router.secure("reports:getTopProducts", "reports:view", (payload) => { const dates = validateDateRange(payload || {}, ["limit"]); return { ...dates, limit: readNumber(payload?.limit ?? 10, "limit", { integer: true, min: 1, max: 100 }) }; }, async ({ payload, session }) => {
+    const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
+    const rFilter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
+    const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
+    const [rows, returnRows] = await Promise.all([
+      db.all(`SELECT oi.product_id productId, oi.name productName, SUM(oi.quantity) totalSold, SUM(oi.total) revenue FROM order_items oi JOIN orders o ON oi.order_id=o.id WHERE o.store_id=? ${filter} GROUP BY oi.product_id,oi.name`, [session.storeId, ...params]),
+      db.all(`SELECT items_json FROM returns WHERE store_id=? AND status='completed' ${rFilter}`, [session.storeId, ...params]),
+    ]);
+    const returnedByProduct = new Map();
+    for (const row of returnRows) {
+      try {
+        for (const item of JSON.parse(row.items_json || "[]")) {
+          const key = item.productId || item.product_id || `name:${item.name}`;
+          const prev = returnedByProduct.get(key) || { qty: 0, rev: 0 };
+          const qty = Number(item.quantity || 0);
+          const rev = Number(item.total ?? (Number(item.price || 0) * qty));
+          returnedByProduct.set(key, { qty: prev.qty + qty, rev: prev.rev + rev });
+        }
+      } catch { /* ignore malformed return JSON */ }
+    }
+    return rows
+      .map((r) => {
+        const ret = returnedByProduct.get(r.productId || `name:${r.productName}`) || { qty: 0, rev: 0 };
+        return {
+          productName: r.productName,
+          totalSold: Math.max(0, Number(r.totalSold || 0) - ret.qty),
+          revenue: Math.max(0, Math.round((Number(r.revenue || 0) - ret.rev) * 100) / 100),
+        };
+      })
+      .sort((a, b) => b.totalSold - a.totalSold)
+      .slice(0, payload.limit);
+  });
   router.secure("reports:getSalesSummary", "reports:view", validateDateRange, async ({ payload, session }) => {
     const filter = payload.startDate ? "AND created_at BETWEEN ? AND ?" : "";
     const oFilter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
-    const base = await db.get(`SELECT COALESCE(SUM(total),0) totalRevenue,COUNT(*) totalOrders,COALESCE(SUM(discount),0) totalDiscount,COALESCE(SUM(tax),0) totalTax,COALESCE(AVG(total),0) avgOrderValue FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]);
-    const split = await db.get(
-      `SELECT COALESCE(SUM(CASE WHEN op.method='cash' THEN op.amount ELSE 0 END),0) cashSales,
-              COALESCE(SUM(CASE WHEN op.method='card' THEN op.amount ELSE 0 END),0) cardSales,
-              COALESCE(SUM(CASE WHEN op.method='bank' THEN op.amount ELSE 0 END),0) bankSales
-       FROM order_payments op JOIN orders o ON op.order_id=o.id WHERE o.store_id=? ${oFilter}`,
-      [session.storeId, ...params],
-    );
-    const legacy = await db.get(
-      `SELECT COALESCE(SUM(CASE WHEN o.payment_method='cash' THEN o.total ELSE 0 END),0) cashSales,
-              COALESCE(SUM(CASE WHEN o.payment_method='card' THEN o.total ELSE 0 END),0) cardSales,
-              COALESCE(SUM(CASE WHEN o.payment_method='bank' THEN o.total ELSE 0 END),0) bankSales
-       FROM orders o WHERE o.store_id=? ${oFilter} AND NOT EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id=o.id)`,
-      [session.storeId, ...params],
-    );
+    const [base, refunds, split, legacy] = await Promise.all([
+      db.get(`SELECT COALESCE(SUM(total),0) totalRevenue,COUNT(*) totalOrders,COALESCE(SUM(discount),0) totalDiscount,COALESCE(SUM(tax),0) totalTax FROM orders WHERE store_id=? ${filter}`, [session.storeId, ...params]),
+      db.get(`SELECT COALESCE(SUM(CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END),0) totalRefunded,
+                     COALESCE(SUM(CASE WHEN balance_outcome='cash_refund' THEN (CASE WHEN replacement_order_id IS NULL THEN return_value ELSE remaining_balance END) ELSE 0 END),0) cashRefunded
+              FROM returns WHERE store_id=? AND status='completed' ${filter}`, [session.storeId, ...params]),
+      db.get(
+        `SELECT COALESCE(SUM(CASE WHEN op.method='cash' THEN op.amount ELSE 0 END),0) cashSales,
+                COALESCE(SUM(CASE WHEN op.method='card' THEN op.amount ELSE 0 END),0) cardSales,
+                COALESCE(SUM(CASE WHEN op.method='bank' THEN op.amount ELSE 0 END),0) bankSales
+         FROM order_payments op JOIN orders o ON op.order_id=o.id WHERE o.store_id=? ${oFilter}`,
+        [session.storeId, ...params],
+      ),
+      db.get(
+        `SELECT COALESCE(SUM(CASE WHEN o.payment_method='cash' THEN o.total ELSE 0 END),0) cashSales,
+                COALESCE(SUM(CASE WHEN o.payment_method='card' THEN o.total ELSE 0 END),0) cardSales,
+                COALESCE(SUM(CASE WHEN o.payment_method='bank' THEN o.total ELSE 0 END),0) bankSales
+         FROM orders o WHERE o.store_id=? ${oFilter} AND NOT EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id=o.id)`,
+        [session.storeId, ...params],
+      ),
+    ]);
+    const totalOrders = Number(base?.totalOrders || 0);
+    const totalRefunded = Number(refunds?.totalRefunded || 0);
+    const netRevenue = Math.max(0, Number(base?.totalRevenue || 0) - totalRefunded);
     return {
-      ...(base || { totalRevenue: 0, totalOrders: 0, totalDiscount: 0, totalTax: 0, avgOrderValue: 0 }),
-      cashSales: Number(split?.cashSales || 0) + Number(legacy?.cashSales || 0),
+      totalRevenue: netRevenue,
+      totalOrders,
+      totalDiscount: Number(base?.totalDiscount || 0),
+      totalTax: Number(base?.totalTax || 0),
+      totalRefunded,
+      avgOrderValue: totalOrders > 0 ? netRevenue / totalOrders : 0,
+      cashSales: Math.max(0, Number(split?.cashSales || 0) + Number(legacy?.cashSales || 0) - Number(refunds?.cashRefunded || 0)),
       cardSales: Number(split?.cardSales || 0) + Number(legacy?.cardSales || 0),
       bankSales: Number(split?.bankSales || 0) + Number(legacy?.bankSales || 0),
     };
   });
-  router.secure("reports:getStaffSales", "reports:view", validateDateRange, ({ payload, session }) => { const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : ""; const params = payload.startDate ? [payload.startDate, payload.endDate] : []; return db.all(`SELECT COALESCE(s.name,'Unknown') staffName,COUNT(o.id) orderCount,COALESCE(SUM(o.total),0) revenue FROM orders o LEFT JOIN staff s ON o.staff_id=s.id WHERE o.store_id=? ${filter} GROUP BY o.staff_id,s.name ORDER BY revenue DESC`, [session.storeId, ...params]); });
+  router.secure("reports:getStaffSales", "reports:view", validateDateRange, async ({ payload, session }) => {
+    const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
+    const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
+    const rows = await db.all(
+      `SELECT COALESCE(s.name,'Unknown') staffName,
+              COUNT(o.id) orderCount,
+              COALESCE(SUM(o.total),0) - COALESCE(SUM((SELECT SUM(CASE WHEN r.replacement_order_id IS NULL THEN r.return_value ELSE r.remaining_balance END) FROM returns r WHERE r.order_id=o.id AND r.store_id=o.store_id AND r.status='completed')),0) revenue
+       FROM orders o
+       LEFT JOIN staff s ON o.staff_id=s.id
+       WHERE o.store_id=? ${filter}
+       GROUP BY o.staff_id,s.name
+       ORDER BY revenue DESC`,
+      [session.storeId, ...params],
+    );
+    return rows.map((r) => ({ ...r, revenue: Math.max(0, Number(r.revenue || 0)) }));
+  });
   router.secure("activity:list", "reports:view", (payload) => { assertExactKeys(payload || {}, ["limit", "offset"]); return { limit: readNumber(payload?.limit ?? 100, "limit", { integer: true, min: 1, max: 500 }), offset: readNumber(payload?.offset ?? 0, "offset", { integer: true, min: 0 }) }; }, ({ payload, session }) => db.all(`SELECT * FROM (SELECT l.id,COALESCE(s.name,'System') user,l.action,'System' target,l.created_at timestamp,'auth' type FROM login_logs l LEFT JOIN staff s ON l.staff_id=s.id WHERE s.store_id=? OR s.store_id='default' UNION ALL SELECT o.id,COALESCE(s.name,'Unknown') user,'Order #'||SUBSTR(o.id,1,8) action,COALESCE(o.customer_name,'Cash Customer') target,o.created_at timestamp,'order' type FROM orders o LEFT JOIN staff s ON o.staff_id=s.id WHERE o.store_id=? UNION ALL SELECT il.id,COALESCE(s.name,'System') user,il.action_type||' ('||il.quantity||')' action,COALESCE(p.name,'Product') target,il.created_at timestamp,'stock' type FROM inventory_logs il LEFT JOIN staff s ON il.staff_id=s.id LEFT JOIN products p ON il.product_id=p.id WHERE il.store_id=? UNION ALL SELECT al.id,COALESCE(s.name,'System') user,al.action,al.entity_type||' #'||SUBSTR(al.entity_id,1,8) target,al.created_at timestamp,'system' type FROM audit_logs al LEFT JOIN staff s ON al.staff_id=s.id WHERE al.store_id=?) ORDER BY timestamp DESC LIMIT ? OFFSET ?`, [session.storeId, session.storeId, session.storeId, session.storeId, payload.limit, payload.offset]));
   router.secure("activity:count", "reports:view", emptyPayload, async ({ session }) => { const row = await db.get("SELECT (SELECT COUNT(*) FROM login_logs l LEFT JOIN staff s ON l.staff_id=s.id WHERE s.store_id=? OR s.store_id='default')+(SELECT COUNT(*) FROM orders WHERE store_id=?)+(SELECT COUNT(*) FROM inventory_logs WHERE store_id=?)+(SELECT COUNT(*) FROM audit_logs WHERE store_id=?) count", [session.storeId, session.storeId, session.storeId, session.storeId]); return row?.count || 0; });
 

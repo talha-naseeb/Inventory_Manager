@@ -491,7 +491,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ onPageChange }) => {
                           </div>
                           <div className='col-span-1 text-right font-bold text-slate-900 dark:text-white tabular-nums'>{netQty}</div>
                           <div className='col-span-2 text-right font-black text-slate-900 dark:text-white tabular-nums'>
-                            {currency} {Number(returnedQty > 0 ? netQty * item.price : item.total).toFixed(2)}
+                            {currency} {Number(returnedQty > 0 ? (Number(item.quantity) > 0 ? (Number(item.total) / Number(item.quantity)) * netQty : 0) : item.total).toFixed(2)}
                           </div>
                         </div>
                       );
@@ -626,6 +626,14 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ onPageChange }) => {
                       <span>Return Credit Issued</span>
                       <span>
                         {currency} {totalReturnCreditIssued.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  {(totalCashPayouts > 0 || totalReturnCreditIssued > 0) && (
+                    <div className='pt-2 border-t border-dashed border-slate-200 dark:border-dark-border flex justify-between items-center text-sm font-black text-emerald-600 dark:text-emerald-400'>
+                      <span>Net Sale (After Returns)</span>
+                      <span>
+                        {currency} {Math.max(0, selectedOrderDetails.total - totalCashPayouts - totalReturnCreditIssued).toFixed(2)}
                       </span>
                     </div>
                   )}
