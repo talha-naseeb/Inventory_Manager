@@ -91,7 +91,11 @@ export const dbService = {
   },
 
   async searchProducts(search: string, category: string, brand = "All") {
-    return requireApi().products.search({ search, category, brand });
+    return requireApi().products.search({
+      search,
+      category,
+      ...(brand && brand !== "All" ? { brand } : {}),
+    });
   },
 
   async getFilterChips(): Promise<{ categories: string[]; brands: string[] }> {
