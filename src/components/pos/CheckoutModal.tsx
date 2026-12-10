@@ -6,6 +6,7 @@ import { usePOSStore } from "../../store/usePOSStore";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import { ReceiptPreview } from "./ReceiptPreview";
+import { ProductImage } from "../ui/ProductImage";
 import type { ExchangeBalanceOutcome, OrderItem, OrderPayment } from "../../types";
 
 interface CheckoutModalProps {
@@ -229,7 +230,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
           role='dialog'
           aria-modal='true'
           aria-label='Checkout'
-          className='bg-white dark:bg-dark-surface w-full max-w-3xl rounded-2xl overflow-hidden shadow-2xl border border-slate-200/80 dark:border-dark-border'
+          className='bg-white dark:bg-dark-surface w-full max-w-5xl max-h-[92vh] rounded-3xl overflow-hidden shadow-2xl border border-slate-200/80 dark:border-dark-border flex flex-col'
         >
           {isSuccess ? (
             <div className='p-8 flex flex-col items-center justify-center text-center space-y-6'>
@@ -292,51 +293,59 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
             </div>
           ) : (
             <>
-              <div className='px-6 py-4 border-b border-slate-100 dark:border-dark-border flex items-center justify-between'>
-                <h2 className='text-xl font-bold font-display text-slate-900 dark:text-white'>Checkout</h2>
+              <div className='px-8 py-5 border-b border-slate-100 dark:border-dark-border flex items-center justify-between'>
+                <h2 className='text-2xl font-bold font-display text-slate-900 dark:text-white'>Checkout</h2>
                 <button
                   type='button'
                   aria-label='Close checkout'
                   onClick={onClose}
                   className='min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors text-slate-500 cursor-pointer focus-visible:ring-2 focus-visible:ring-primary'
                 >
-                  <X size={20} />
+                  <X size={22} />
                 </button>
               </div>
 
-              <div className='flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-dark-border text-slate-900 dark:text-white'>
+              <div className='flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-dark-border text-slate-900 dark:text-white flex-1 overflow-y-auto'>
                 {/* Order Summary */}
-                <div className='flex-1 p-6 space-y-4'>
-                  <div className='flex justify-between items-start'>
-                    <h3 className='font-bold text-xs uppercase tracking-wider text-slate-400'>Order Summary</h3>
-                    {customerName && (
-                      <div className='text-right'>
-                        <span className='block text-[10px] text-slate-400 uppercase font-bold'>Customer</span>
-                        <span className='text-sm font-bold text-primary'>{customerName}</span>
-                      </div>
-                    )}
+                <div className='flex-[1.15] p-7 md:p-8 flex flex-col justify-between space-y-6'>
+                  <div className='space-y-4'>
+                    <div className='flex justify-between items-start'>
+                      <h3 className='font-bold text-xs uppercase tracking-wider text-slate-400'>Order Summary ({cart.length} {cart.length === 1 ? "item" : "items"})</h3>
+                      {customerName && (
+                        <div className='text-right'>
+                          <span className='block text-[10px] text-slate-400 uppercase font-bold'>Customer</span>
+                          <span className='text-sm font-bold text-primary'>{customerName}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className='space-y-3 max-h-80 overflow-y-auto pr-1 scrollbar-hide'>
+                      {cart.map((item) => (
+                        <div key={item.id} className='flex items-center justify-between text-sm gap-3 p-2.5 rounded-xl bg-slate-50/70 dark:bg-dark-bg/50 border border-slate-100 dark:border-dark-border'>
+                          <div className='flex items-center gap-3 min-w-0'>
+                            <ProductImage src={item.image} name={item.name} className='w-10 h-10 rounded-lg border border-slate-200/70 dark:border-dark-border shrink-0 text-[10px]' />
+                            <div className='min-w-0'>
+                              <p className='font-semibold text-slate-800 dark:text-slate-100 leading-snug'>{item.name}</p>
+                              <p className='text-xs text-slate-400 tabular-nums'>
+                                {item.quantity} × {currency} {item.price.toFixed(2)}
+                              </p>
+                            </div>
+                          </div>
+                          <span className='font-bold tabular-nums shrink-0 text-slate-900 dark:text-white'>
+                            {currency} {item.total.toFixed(2)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className='space-y-2.5 max-h-64 overflow-y-auto pr-1 scrollbar-hide'>
-                    {cart.map((item) => (
-                      <div key={item.id} className='flex justify-between text-sm gap-2'>
-                        <span className='text-slate-600 dark:text-slate-300 truncate'>
-                          {item.name} <span className='text-slate-400 ml-1'>x{item.quantity}</span>
-                        </span>
-                        <span className='font-semibold tabular-nums shrink-0'>
-                          {currency} {item.total.toFixed(2)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className='pt-4 border-t border-slate-100 dark:border-dark-border space-y-2'>
+                  <div className='pt-5 border-t border-slate-100 dark:border-dark-border space-y-2.5'>
                     <div className='flex justify-between text-sm'>
                       <span className='text-slate-500'>Subtotal</span>
-                      <span className='tabular-nums'>
+                      <span className='font-semibold tabular-nums'>
                         {currency} {subtotal.toFixed(2)}
                       </span>
                     </div>
                     {discount > 0 && (
-                      <div className='flex justify-between text-sm text-emerald-600 dark:text-emerald-400 font-medium'>
+                      <div className='flex justify-between text-sm text-emerald-600 dark:text-emerald-400 font-semibold'>
                         <span>Discount</span>
                         <span className='tabular-nums'>
                           -{currency} {discount.toFixed(2)}
@@ -346,12 +355,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                     {tax > 0 && (
                       <div className='flex justify-between text-sm text-slate-500'>
                         <span>Tax</span>
-                        <span className='tabular-nums'>
+                        <span className='font-semibold tabular-nums'>
                           {currency} {tax.toFixed(2)}
                         </span>
                       </div>
                     )}
-                    <div className='flex justify-between text-lg font-bold font-display pt-2'>
+                    <div className='flex justify-between items-baseline text-2xl font-black font-display pt-3 border-t border-dashed border-slate-200 dark:border-dark-border'>
                       <span>{exchangeDraft ? "Amount Due" : "Total"}</span>
                       <span className='text-primary tabular-nums'>
                         {currency} {amountToPay.toFixed(2)}
@@ -361,7 +370,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                 </div>
 
                 {/* Payment Methods */}
-                <div className='flex-1 p-6 space-y-4'>
+                <div className='flex-1 p-7 md:p-8 flex flex-col justify-between space-y-6'>
                   <div className='flex items-center justify-between gap-2'>
                     <h3 className='font-bold text-xs uppercase tracking-wider text-slate-400'>
                       {requiresPayment ? (isSplitMode ? "Split / Partial Payment" : "Payment Method") : "No Extra Payment Required"}
@@ -385,7 +394,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
 
                   {requiresPayment && !isSplitMode && (
                     <div className='space-y-3'>
-                      <div className='grid grid-cols-2 gap-2.5'>
+                      <div className='grid grid-cols-2 gap-3'>
                         {TENDER_METHODS.map((method) => (
                           <button
                             key={method.id}
@@ -395,14 +404,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                               setErrorMsg(null);
                             }}
                             className={cn(
-                              "flex items-center gap-3 min-h-[52px] px-3.5 py-3 rounded-xl border-2 transition-all text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
+                              "flex items-center gap-3 min-h-[64px] px-4 py-3.5 rounded-2xl border-2 transition-all text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
                               paymentMethod === method.id
                                 ? "border-primary bg-primary/5 text-primary"
-                                : "border-slate-100 dark:border-dark-border hover:border-slate-300 dark:hover:border-slate-600",
+                                : "border-slate-200/80 dark:border-dark-border hover:border-slate-300 dark:hover:border-slate-600",
                             )}
                           >
-                            <div className={cn("p-2 rounded-lg shrink-0", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-slate-800")}>{method.icon}</div>
-                            <span className='font-bold text-sm'>{method.label}</span>
+                            <div className={cn("p-2.5 rounded-xl shrink-0", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-slate-800")}>{method.icon}</div>
+                            <span className='font-bold text-sm whitespace-nowrap'>{method.label}</span>
                           </button>
                         ))}
                       </div>
@@ -544,7 +553,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                     </div>
                   )}
 
-                  <Button className='w-full min-h-[52px] text-base font-bold cursor-pointer' disabled={isSubmitDisabled} isLoading={isProcessing} onClick={handleCheckout}>
+                  <Button className='w-full min-h-[56px] text-base font-bold rounded-2xl cursor-pointer' disabled={isSubmitDisabled} isLoading={isProcessing} onClick={handleCheckout}>
                     {canPartialCredit ? `Complete Partial Sale (${currency} ${splitPaidTotal.toFixed(2)})` : "Complete Sale"}
                   </Button>
                 </div>
