@@ -76,7 +76,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
             : { backgroundColor: sidebarColor || undefined }
         }
         className={cn(
-          "h-full border-r transition-colors flex flex-col relative z-20 overflow-hidden",
+          "h-full border-r transition-colors flex flex-col relative z-20",
           isGradientSidebar && isDarkMode
             ? "border-dark-border text-slate-100"
             : isGradientSidebar || !isLightSidebar
@@ -86,18 +86,18 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
       >
         {/* Subtle Login-page dot texture & dark-mode brand glows */}
         {isGradientSidebar && (
-          <>
+          <div className='pointer-events-none absolute inset-0 overflow-hidden'>
             {isDarkMode && (
               <>
-                <div className='pointer-events-none absolute -top-20 -left-16 w-56 h-56 rounded-full blur-3xl opacity-20' style={{ background: primaryColor }} />
-                <div className='pointer-events-none absolute -bottom-24 -right-16 w-56 h-56 rounded-full blur-3xl opacity-15' style={{ background: accentColor }} />
+                <div className='absolute -top-20 -left-16 w-56 h-56 rounded-full blur-3xl opacity-20' style={{ background: primaryColor }} />
+                <div className='absolute -bottom-24 -right-16 w-56 h-56 rounded-full blur-3xl opacity-15' style={{ background: accentColor }} />
               </>
             )}
             <div
-              className={cn("pointer-events-none absolute inset-0", isDarkMode ? "opacity-[0.04]" : "opacity-[0.07]")}
+              className={cn("absolute inset-0", isDarkMode ? "opacity-[0.04]" : "opacity-[0.07]")}
               style={{ backgroundImage: "radial-gradient(circle, #fff 1px, transparent 1px)", backgroundSize: "24px 24px" }}
             />
-          </>
+          </div>
         )}
 
         {/* Logo Section */}
