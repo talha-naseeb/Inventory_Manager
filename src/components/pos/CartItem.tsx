@@ -1,14 +1,16 @@
 import React, { useState } from "react";
-import { Minus, Plus, Trash2, GripVertical, Eye, EyeOff, Tag } from "lucide-react";
+import { Minus, Plus, Trash2, Tag } from "lucide-react";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import { useBusinessProfile } from "../../hooks/useBusinessProfile";
+import { ProductImage } from "../ui/ProductImage";
 
 interface CartItemProps {
   id: string;
   index?: number;
   productId?: string | null;
   isCustom?: boolean;
+  image?: string;
   name: string;
   price: number;
   wholesalePrice: number;
@@ -26,8 +28,8 @@ interface CartItemProps {
 }
 
 export const CartItem: React.FC<CartItemProps> = ({
-  index,
   isCustom,
+  image,
   name,
   price,
   wholesalePrice,
@@ -48,11 +50,14 @@ export const CartItem: React.FC<CartItemProps> = ({
   const currency = businessDetails.currency;
   const normalizedUnit = unit?.trim();
   const usesProfileUnit =
-    !normalizedUnit || normalizedUnit === "item" || normalizedUnit === profile.stockUnit.singular || normalizedUnit === profile.stockUnit.plural || normalizedUnit === profile.stockUnit.abbr;
+    !normalizedUnit ||
+    normalizedUnit === "item" ||
+    normalizedUnit === profile.stockUnit.singular ||
+    normalizedUnit === profile.stockUnit.plural ||
+    normalizedUnit === profile.stockUnit.abbr;
   const displayUnit = usesProfileUnit ? profile.stockUnitAbbr : normalizedUnit;
-  const quantityStep = normalizedUnit === "suit" ? 4 : 1;
+  const quantityStep = normalizedUnit === "suit" ? 1 : 1;
 
-  const [showPrice, setShowPrice] = useState(true);
   const [showDiscountInput, setShowDiscountInput] = useState(false);
 
   const handlePriceUpdate = (valStr: string) => {
@@ -79,122 +84,156 @@ export const CartItem: React.FC<CartItemProps> = ({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 p-4 rounded-2xl transition-all duration-200 group border-2",
+        "p-3 rounded-2xl border transition-all duration-150 group",
         isReturn
           ? "bg-rose-50/50 dark:bg-rose-500/5 border-dashed border-rose-300 dark:border-rose-500/30"
-          : "bg-white dark:bg-dark-surface border-slate-200/70 dark:border-dark-border border-l-4 border-l-primary shadow-md hover:shadow-xl hover:-translate-y-0.5",
+          : "bg-slate-50/70 dark:bg-dark-bg/50 border-slate-200/70 dark:border-dark-border hover:border-primary/40 hover:bg-white dark:hover:bg-dark-surface",
       )}
     >
-      {/* Row 1: Header (Number + Name + Badges + Actions) */}
-      <div className='flex items-center justify-between gap-2'>
-        <div className='flex items-center gap-2 min-w-0'>
-          {index != null && (
-            <div className='flex items-center justify-center w-7 h-7 rounded-full bg-gradient-to-br from-primary to-primary/70 text-white text-xs font-black shrink-0 shadow-md shadow-primary/40 ring-2 ring-primary/25'>
-              {index}
+      <div className='flex items-center gap-3'>
+        {/* Product Thumbnail */}
+        <ProductImage
+          src={image}
+          name={name}
+          className='w-12 h-12 rounded-xl border border-slate-200/70 dark:border-dark-border shrink-0 text-xs'
+        />
+
+        {/* Content */}
+        <div className='flex-1 min-w-0 space-y-1.5'>
+          {/* Line 1: Name + Badges + Line Total */}
+          <div className='flex items-start justify-between gap-2'>
+            <div className='flex items-center gap-1.5 min-w-0'>
+              <h5 title={name} className='font-semibold text-sm truncate text-slate-900 dark:text-white'>
+                {name}
+              </h5>
+              {isCustom && (
+                <span className='px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold uppercase rounded shrink-0'>
+                  Custom
+                </span>
+              )}
+              {isReturn && (
+                <span className='px-1.5 py-0.5 bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[9px] font-bold uppercase rounded shrink-0'>
+                  Return
+                </span>
+              )}
+              {priceType === "wholesale" && (
+                <span className='px-1.5 py-0.5 bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[9px] font-bold uppercase rounded shrink-0'>
+                  WS
+                </span>
+              )}
+              {taxExempt && (
+                <span className='px-1.5 py-0.5 bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[9px] font-bold uppercase rounded shrink-0'>
+                  No Tax
+                </span>
+              )}
             </div>
-          )}
-          {!isReturn && (
-            <div className='text-slate-300 group-hover:text-slate-400 cursor-grab active:cursor-grabbing'>
-              <GripVertical size={14} />
-            </div>
-          )}
-          <h5 title={name} className='font-bold text-sm truncate text-slate-900 dark:text-white'>{name}</h5>
-          {isCustom && <span className='px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[9px] font-black uppercase rounded shrink-0'>Custom</span>}
-          {isReturn && <span className='px-1.5 py-0.5 bg-rose-100 text-rose-600 text-[9px] font-black uppercase rounded shrink-0'>Return</span>}
-          {priceType === "wholesale" && <span className='px-1.5 py-0.5 bg-amber-100 text-amber-600 text-[9px] font-black uppercase rounded shrink-0'>WS</span>}
-          {taxExempt && <span className='px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[9px] font-black uppercase rounded shrink-0'>No Tax</span>}
-        </div>
-        {!isReturn && (
-          <div className='flex items-center gap-1 shrink-0'>
-            {onUpdateDiscount && (
-              <button
-                type='button'
-                onClick={() => setShowDiscountInput((v) => !v)}
-                aria-label='Item discount and tax'
-                title='Item discount / tax exempt'
-                className={cn(
-                  "p-1.5 rounded-lg transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
-                  discountAmount > 0 || showDiscountInput ? "text-emerald-600 bg-emerald-500/10" : "text-slate-400 hover:text-primary",
-                )}
-              >
-                <Tag size={14} />
-              </button>
-            )}
-            <button
-              type='button'
-              onClick={() => onUpdateQty(0)}
-              aria-label='Remove item'
-              className='p-1.5 text-slate-300 hover:text-rose-500 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg'
+            <span
+              className={cn(
+                "font-bold text-sm tabular-nums whitespace-nowrap shrink-0",
+                isReturn ? "text-rose-600 dark:text-rose-400" : "text-slate-900 dark:text-white",
+              )}
             >
-              <Trash2 size={14} />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Row 2: Controls (Price + Qty) */}
-      <div className='flex items-center gap-4 bg-slate-50 dark:bg-dark-bg/50 p-2 rounded-xl border border-slate-100/50 dark:border-dark-border/50'>
-        {/* Price Input Area */}
-        <div className='flex items-center gap-1.5 flex-1'>
-          {!showPrice ? (
-            <div className='text-xs font-black tracking-[0.2em] text-slate-300 flex-1'>****</div>
-          ) : (
-            <div className='flex items-center gap-1 bg-white dark:bg-dark-surface px-2 py-1 rounded-lg shadow-sm border border-slate-100 dark:border-dark-border'>
-              <span className='text-[10px] font-bold text-slate-400'>{currency}</span>
-              <input
-                type='number'
-                step='0.01'
-                value={price}
-                onChange={(e) => handlePriceUpdate(e.target.value)}
-                disabled={isReturn}
-                className={cn(
-                  "w-20 px-0 py-0 text-xs font-black tabular-nums bg-transparent border-none focus:ring-0 text-slate-700 dark:text-slate-300",
-                  !isCustom && price < wholesalePrice && !isReturn && "text-rose-500",
-                )}
-              />
-            </div>
-          )}
-          <button type='button' onClick={() => setShowPrice(!showPrice)} aria-label={showPrice ? "Hide price" : "Show price"} className='p-1 text-slate-300 hover:text-primary transition-all cursor-pointer'>
-            {showPrice ? <Eye size={12} /> : <EyeOff size={12} />}
-          </button>
-        </div>
-
-        <div className='text-slate-300 font-bold'>×</div>
-
-        {/* Qty Controls Area */}
-        <div className='flex items-center bg-white dark:bg-dark-surface rounded-lg px-2 py-1 shadow-sm border border-slate-100 dark:border-dark-border'>
-          {isReturn ? (
-            <span className='text-xs font-bold tabular-nums text-slate-500'>
-              {quantity} {displayUnit}
+              {isReturn ? "-" : ""}
+              {currency} {total.toFixed(2)}
             </span>
-          ) : (
-            <div className='flex items-center gap-1.5'>
-              <button type='button' aria-label='Decrease quantity' onClick={() => onUpdateQty(quantity - quantityStep)} className='p-1 text-slate-400 hover:text-rose-500 cursor-pointer'>
-                <Minus size={12} strokeWidth={3} />
-              </button>
-              <div className='flex items-center'>
+          </div>
+
+          {/* Line 2: Compact Price × Qty Stepper + Discount & Remove */}
+          <div className='flex items-center justify-between gap-2'>
+            <div className='flex items-center gap-1.5 min-w-0'>
+              <div className='inline-flex items-center gap-1 bg-white dark:bg-dark-surface px-2 py-0.5 rounded-lg border border-slate-200/80 dark:border-dark-border'>
+                <span className='text-[10px] font-semibold text-slate-400'>{currency}</span>
                 <input
                   type='number'
                   step='0.01'
-                  value={quantity}
-                  onChange={(e) => handleQtyUpdate(e.target.value)}
-                  className='w-12 text-center text-xs font-black tabular-nums bg-transparent border-none focus:ring-0 p-0 text-primary'
+                  aria-label={`Unit price for ${name}`}
+                  value={price}
+                  onChange={(e) => handlePriceUpdate(e.target.value)}
+                  disabled={isReturn}
+                  className={cn(
+                    "w-16 px-0 py-0 text-xs font-bold tabular-nums bg-transparent border-none focus:outline-none text-slate-700 dark:text-slate-200",
+                    !isCustom && price < wholesalePrice && !isReturn && "text-rose-500",
+                  )}
                 />
-                <span className='text-[9px] font-black uppercase text-slate-400 ml-0.5'>{displayUnit}</span>
               </div>
-              <button type='button' aria-label='Increase quantity' onClick={() => onUpdateQty(quantity + quantityStep)} className='p-1 text-slate-400 hover:text-primary cursor-pointer'>
-                <Plus size={12} strokeWidth={3} />
-              </button>
+
+              {discountAmount > 0 && (
+                <span className='text-[10px] font-bold tabular-nums text-emerald-600 dark:text-emerald-400 whitespace-nowrap'>
+                  -{currency} {discountAmount.toFixed(0)}
+                </span>
+              )}
             </div>
-          )}
+
+            <div className='flex items-center gap-1.5 shrink-0'>
+              {isReturn ? (
+                <span className='text-xs font-semibold tabular-nums text-slate-500'>
+                  {quantity} {displayUnit}
+                </span>
+              ) : (
+                <div className='inline-flex items-center bg-white dark:bg-dark-surface rounded-lg border border-slate-200/80 dark:border-dark-border px-1 py-0.5'>
+                  <button
+                    type='button'
+                    aria-label='Decrease quantity'
+                    onClick={() => onUpdateQty(quantity - quantityStep)}
+                    className='w-6 h-6 flex items-center justify-center rounded text-slate-500 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                  >
+                    <Minus size={12} strokeWidth={2.5} />
+                  </button>
+                  <input
+                    type='number'
+                    step='0.01'
+                    aria-label={`Quantity for ${name}`}
+                    value={quantity}
+                    onChange={(e) => handleQtyUpdate(e.target.value)}
+                    className='w-9 text-center text-xs font-bold tabular-nums bg-transparent border-none focus:outline-none text-primary'
+                  />
+                  <button
+                    type='button'
+                    aria-label='Increase quantity'
+                    onClick={() => onUpdateQty(quantity + quantityStep)}
+                    className='w-6 h-6 flex items-center justify-center rounded text-slate-500 hover:text-primary hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                  >
+                    <Plus size={12} strokeWidth={2.5} />
+                  </button>
+                </div>
+              )}
+
+              {!isReturn && onUpdateDiscount && (
+                <button
+                  type='button'
+                  onClick={() => setShowDiscountInput((v) => !v)}
+                  aria-label='Item discount and tax'
+                  title='Item discount / tax exempt'
+                  className={cn(
+                    "w-7 h-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer",
+                    discountAmount > 0 || showDiscountInput
+                      ? "text-emerald-600 bg-emerald-500/10"
+                      : "text-slate-400 hover:text-primary hover:bg-slate-200/60 dark:hover:bg-slate-800",
+                  )}
+                >
+                  <Tag size={13} />
+                </button>
+              )}
+              {!isReturn && (
+                <button
+                  type='button'
+                  onClick={() => onUpdateQty(0)}
+                  aria-label='Remove item'
+                  className='w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer'
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Optional Row: Line-item discount & tax exempt */}
+      {/* Expandable item discount & tax exempt bar */}
       {!isReturn && showDiscountInput && onUpdateDiscount && (
-        <div className='flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-emerald-50/60 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20'>
+        <div className='mt-2.5 pt-2.5 border-t border-slate-200/70 dark:border-dark-border flex items-center justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
-            <span className='text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300'>Item Off ({currency})</span>
+            <span className='text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300'>Off ({currency})</span>
             <input
               type='number'
               min='0'
@@ -202,11 +241,11 @@ export const CartItem: React.FC<CartItemProps> = ({
               value={discountAmount || ""}
               placeholder='0.00'
               onChange={(e) => handleDiscountUpdate(e.target.value)}
-              className='w-20 px-2 py-1 text-xs font-bold tabular-nums rounded-lg bg-white dark:bg-dark-surface border border-emerald-200 dark:border-emerald-500/30 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40'
+              className='w-20 px-2 py-1 text-xs font-bold tabular-nums rounded-lg bg-white dark:bg-dark-surface border border-slate-200 dark:border-dark-border text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
             />
           </div>
           {onToggleTaxExempt && (
-            <label className='flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer select-none'>
+            <label className='flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none'>
               <input
                 type='checkbox'
                 checked={taxExempt}
@@ -218,26 +257,6 @@ export const CartItem: React.FC<CartItemProps> = ({
           )}
         </div>
       )}
-
-      {/* Row 3: Totals (Dedicated Line) */}
-      <div className='flex items-center justify-between pt-2 border-t border-slate-50 dark:border-dark-border'>
-        <div className='flex flex-col'>
-          <span className='text-[9px] font-black uppercase text-slate-400 tracking-[0.15em]'>Item Price</span>
-          <span className='text-[11px] font-bold tabular-nums text-slate-500'>{`${quantity}${displayUnit} × ${currency} ${price.toFixed(2)}`}</span>
-          {discountAmount > 0 && (
-            <span className='text-[10px] font-bold tabular-nums text-emerald-600 dark:text-emerald-400'>
-              - {currency} {discountAmount.toFixed(2)} item discount
-            </span>
-          )}
-        </div>
-        <div className='flex flex-col items-end'>
-          <span className='text-[9px] font-black uppercase text-slate-400 tracking-[0.15em]'>Line Total</span>
-          <span className={cn("font-black text-sm tabular-nums rounded-lg px-2.5 py-1", isReturn ? "text-rose-600 bg-rose-500/10" : "text-primary bg-primary/10")}>
-            {isReturn ? "-" : ""}
-            {currency} {total.toFixed(2)}
-          </span>
-        </div>
-      </div>
     </div>
   );
 };

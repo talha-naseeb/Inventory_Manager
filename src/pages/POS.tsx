@@ -572,6 +572,7 @@ export const POS: React.FC = () => {
                   <Reorder.Item key={item.id} value={item} className='cursor-grab active:cursor-grabbing text-slate-900 dark:text-white'>
                     <CartItem
                       {...item}
+                      image={item.image || products.find((p) => p.id === item.productId)?.image}
                       index={i + 1}
                       wholesalePrice={item.wholesalePrice}
                       onUpdateQty={(qty) => updateQuantity(item.id, qty)}

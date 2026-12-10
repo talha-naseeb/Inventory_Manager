@@ -6,6 +6,7 @@ import { dbService } from "../services/database";
 export interface CartItem extends OrderItem {
   id: string; // unique cart item id (e.g., productId-priceType or custom-<uuid>)
   unit?: string;
+  image?: string;
   wholesalePrice: number;
   discountAmount?: number;
   taxExempt?: boolean;
@@ -323,6 +324,7 @@ export const usePOSStore = create<POSState>()(
                 total: lineTotal(priceToUse, defaultQty, 0),
                 priceType,
                 unit: product.unit || "item",
+                image: product.image,
                 wholesalePrice: product.wholesalePrice,
               },
             ];
