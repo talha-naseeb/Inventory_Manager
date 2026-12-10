@@ -47,12 +47,17 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
     setEventAmount("");
     setEventReason("");
     setCloseNotes("");
-    if (activeShift) {
-      loadSummary(activeShift.id);
-    } else {
+    if (!activeShift) {
       setSummary(null);
       setOpeningCash("0");
       setNotes("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen && activeShift) {
+      loadSummary(activeShift.id);
     }
   }, [isOpen, activeShift, loadSummary]);
 
