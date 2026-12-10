@@ -102,10 +102,10 @@ export const Login: React.FC = () => {
             <AppWindow size={26} />
           </div>
           <h1 className={cn("mt-4 text-xl font-black tracking-tight", isDarkMode ? "text-white" : "text-slate-900")}>Open the desktop app</h1>
-          <p className={cn("mt-2 text-sm leading-relaxed", isDarkMode ? "text-slate-400" : "text-slate-500")}>
+          <p className={cn("mt-2 text-sm leading-relaxed", isDarkMode ? "text-slate-300" : "text-slate-600")}>
             This login screen only works inside inventoriMan&apos;s desktop window — this browser tab isn&apos;t connected to your database, so no PIN can work here.
           </p>
-          <p className={cn("mt-3 text-xs leading-relaxed", isDarkMode ? "text-slate-500" : "text-slate-400")}>
+          <p className={cn("mt-3 text-xs leading-relaxed", isDarkMode ? "text-slate-300" : "text-slate-600")}>
             Close this tab and look for the inventoriMan app window launched by <span className="font-mono font-bold">npm run dev:electron</span>.
           </p>
         </motion.div>
