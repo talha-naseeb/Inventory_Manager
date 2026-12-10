@@ -389,19 +389,36 @@ function registerApplicationIpc({
     const dates = validateDateRange({ startDate: payload?.startDate, endDate: payload?.endDate });
     return { search: readString(payload?.search || "", "search", { max: 160 }), status: readEnum(payload?.status || "all", "status", ORDER_STATUSES), ...dates, limit: readNumber(payload?.limit ?? 50, "limit", { integer: true, min: 1, max: 200 }), offset: readNumber(payload?.offset ?? 0, "offset", { integer: true, min: 0, max: 1_000_000 }) };
   }, async ({ payload, session }) => {
-    let sql = "SELECT o.*,COUNT(oi.id) AS itemCount FROM orders o LEFT JOIN order_items oi ON o.id=oi.order_id WHERE o.store_id=?"; const params = [session.storeId];
-    if (payload.search) { sql += " AND (o.id LIKE ? OR o.customer_name LIKE ?)"; params.push(`%${payload.search}%`, `%${payload.search}%`); }
+    let sql = "SELECT o.*, s.name AS staffName, COUNT(oi.id) AS itemCount FROM orders o LEFT JOIN staff s ON o.staff_id=s.id LEFT JOIN order_items oi ON o.id=oi.order_id WHERE o.store_id=?"; const params = [session.storeId];
+    if (payload.search) { sql += " AND (o.id LIKE ? OR o.customer_name LIKE ? OR s.name LIKE ? OR o.payment_method LIKE ?)"; params.push(`%${payload.search}%`, `%${payload.search}%`, `%${payload.search}%`, `%${payload.search}%`); }
     if (payload.status !== "all") { sql += " AND o.status=?"; params.push(payload.status); }
     if (payload.startDate) { sql += " AND o.created_at BETWEEN ? AND ?"; params.push(payload.startDate, payload.endDate); }
     params.push(payload.limit, payload.offset); return db.all(`${sql} GROUP BY o.id ORDER BY o.created_at DESC LIMIT ? OFFSET ?`, params);
   });
   router.secure("orders:getDetails", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, async ({ payload, session }) => {
-    const order = await db.get("SELECT o.id,o.customer_name AS customerName,o.total,o.status,o.created_at AS createdAt,o.subtotal,o.discount,o.tax,o.payment_method AS paymentMethod,o.store_credit_used AS storeCreditUsed,o.credit_balance_due AS creditBalanceDue,o.shift_id AS shiftId,o.original_order_id AS originalOrderId,o.returned_items_json AS returnedItemsJson FROM orders o WHERE o.id=? AND o.store_id=?", [payload.orderId, session.storeId]);
+    const order = await db.get(
+      `SELECT o.id, o.customer_id AS customerId, o.customer_name AS customerName, o.staff_id AS staffId,
+              COALESCE(s.name, 'Unassigned') AS staffName, s.role AS staffRole,
+              o.total, o.status, o.created_at AS createdAt, o.subtotal, o.discount, o.tax,
+              o.payment_method AS paymentMethod, o.store_credit_used AS storeCreditUsed,
+              o.credit_balance_due AS creditBalanceDue, o.shift_id AS shiftId,
+              sh.status AS shiftStatus, sh.opened_at AS shiftOpenedAt,
+              o.original_order_id AS originalOrderId, o.returned_items_json AS returnedItemsJson
+       FROM orders o
+       LEFT JOIN staff s ON o.staff_id=s.id
+       LEFT JOIN shifts sh ON o.shift_id=sh.id
+       WHERE o.id=? AND o.store_id=?`,
+      [payload.orderId, session.storeId],
+    );
     if (!order) return null;
-    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,oi.quantity,oi.discount_amount AS discountAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
+    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,oi.quantity,oi.discount_amount AS discountAmount,oi.tax_rate AS taxRate,oi.tax_amount AS taxAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
     const payments = await db.all("SELECT id,method,amount,reference,created_at AS createdAt FROM order_payments WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
+    const creditLogs = await db.all("SELECT id,source_type AS sourceType,amount,balance_after AS balanceAfter,note,created_at AS createdAt FROM customer_credit_logs WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
+    const shiftPayouts = order.shiftId
+      ? await db.all("SELECT e.id,e.type,e.amount,e.reason,e.created_at AS createdAt,COALESCE(s.name,'Staff') AS staffName FROM cash_drawer_events e LEFT JOIN staff s ON e.staff_id=s.id WHERE e.shift_id=? AND e.store_id=? ORDER BY e.created_at ASC", [order.shiftId, session.storeId])
+      : [];
     let returnedItems; try { returnedItems = order.returnedItemsJson ? JSON.parse(order.returnedItemsJson) : undefined; } catch { returnedItems = undefined; }
-    return { ...order, items, payments, returnedItems };
+    return { ...order, items, payments, creditLogs, shiftPayouts, returnedItems };
   });
   router.secure("orders:getReturns", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, ({ payload, session }) => db.all("SELECT * FROM returns WHERE order_id=? AND store_id=? ORDER BY created_at DESC", [payload.orderId, session.storeId]));
   router.secure("orders:create", "pos:use", (payload) => {

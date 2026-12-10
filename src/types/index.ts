@@ -154,6 +154,9 @@ export interface Order {
   id: string;
   customerId?: string;
   customerName?: string;
+  staffId?: string | null;
+  staffName?: string;
+  staffRole?: string | null;
   items: OrderItem[];
   subtotal: number;
   discount: number;
@@ -164,6 +167,10 @@ export interface Order {
   storeCreditUsed?: number;
   creditBalanceDue?: number;
   shiftId?: string | null;
+  shiftStatus?: string | null;
+  shiftOpenedAt?: string | null;
+  creditLogs?: Array<{ id: string; sourceType: string; amount: number; balanceAfter: number; note?: string; createdAt?: string }>;
+  shiftPayouts?: ShiftDrawerEvent[];
   returnedItems?: OrderItem[];
   status: string;
   createdAt: string;

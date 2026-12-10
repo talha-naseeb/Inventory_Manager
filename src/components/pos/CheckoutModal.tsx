@@ -21,6 +21,7 @@ interface SplitRow {
   id: string;
   method: SingleMethod;
   amount: string;
+  reference?: string;
 }
 
 const TENDER_METHODS: Array<{ id: SingleMethod; label: string; icon: React.ReactNode }> = [
@@ -34,6 +35,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
   const { businessDetails } = useThemeStore();
   const currency = businessDetails.currency;
   const [paymentMethod, setPaymentMethod] = useState<SingleMethod | null>(null);
+  const [singleReference, setSingleReference] = useState("");
   const [isSplitMode, setIsSplitMode] = useState(false);
   const [splitRows, setSplitRows] = useState<SplitRow[]>([]);
   const [balanceOutcome, setBalanceOutcome] = useState<ExchangeBalanceOutcome>("none");
@@ -70,8 +72,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
   useEffect(() => {
     if (!isOpen) return;
     setPaymentMethod(initialPaymentMethod || "cash");
+    setSingleReference("");
     setIsSplitMode(false);
-    setSplitRows([{ id: crypto.randomUUID(), method: initialPaymentMethod || "cash", amount: amountToPay > 0 ? amountToPay.toFixed(2) : "" }]);
+    setSplitRows([{ id: crypto.randomUUID(), method: initialPaymentMethod || "cash", amount: amountToPay > 0 ? amountToPay.toFixed(2) : "", reference: "" }]);
     setBalanceOutcome("none");
     setErrorMsg(null);
   }, [isOpen, initialPaymentMethod, amountToPay]);
@@ -86,7 +89,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
   }, [isOpen, isProcessing, isSuccess, onClose]);
 
   const parsedSplitPayments: OrderPayment[] = splitRows
-    .map((r) => ({ method: r.method, amount: Math.round(parseFloat(r.amount || "0") * 100) / 100 }))
+    .map((r) => ({
+      method: r.method,
+      amount: Math.round(parseFloat(r.amount || "0") * 100) / 100,
+      ...(r.reference?.trim() ? { reference: r.reference.trim() } : {}),
+    }))
     .filter((r) => Number.isFinite(r.amount) && r.amount > 0);
 
   const splitPaidTotal = Math.round(parsedSplitPayments.reduce((sum, p) => sum + p.amount, 0) * 100) / 100;
@@ -144,6 +151,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
       const { returnExchangeData, storeCredit } = usePOSStore.getState();
       const snapshotReturnedItems = exchangeDraft?.returnedItems ?? returnExchangeData;
       const useSplit = requiresPayment && isSplitMode && !exchangeDraft;
+      const singlePayments: OrderPayment[] | undefined =
+        requiresPayment && !isSplitMode && !exchangeDraft && paymentMethod && singleReference.trim() && amountToPay > 0
+          ? [{ method: paymentMethod, amount: amountToPay, reference: singleReference.trim() }]
+          : undefined;
+      const effectivePayments = useSplit ? parsedSplitPayments : singlePayments;
       const finalPaymentMethod = !requiresPayment
         ? "exchange"
         : useSplit
@@ -158,7 +170,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
         total,
         customerName: customerName || undefined,
         paymentMethod: finalPaymentMethod,
-        payments: useSplit ? parsedSplitPayments : undefined,
+        payments: effectivePayments,
         creditBalanceDue: useSplit ? splitRemaining : 0,
         changeDue: useSplit ? splitChange : 0,
         returnedItems: snapshotReturnedItems ? snapshotReturnedItems.map((item) => ({ ...item })) : undefined,
@@ -171,7 +183,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
       };
       const orderId = await completeOrder(finalPaymentMethod, {
         balanceOutcome,
-        ...(useSplit ? { payments: parsedSplitPayments } : {}),
+        ...(effectivePayments && effectivePayments.length > 0 ? { payments: effectivePayments } : {}),
       });
       setReceiptSnapshot({ ...snapshot, orderNo: orderId });
       setIsProcessing(false);
@@ -372,67 +384,89 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
                   </div>
 
                   {requiresPayment && !isSplitMode && (
-                    <div className='grid grid-cols-2 gap-2.5'>
-                      {TENDER_METHODS.map((method) => (
-                        <button
-                          key={method.id}
-                          type='button'
-                          onClick={() => {
-                            setPaymentMethod(method.id);
-                            setErrorMsg(null);
-                          }}
-                          className={cn(
-                            "flex items-center gap-3 min-h-[52px] px-3.5 py-3 rounded-xl border-2 transition-all text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
-                            paymentMethod === method.id
-                              ? "border-primary bg-primary/5 text-primary"
-                              : "border-slate-100 dark:border-dark-border hover:border-slate-300 dark:hover:border-slate-600",
-                          )}
-                        >
-                          <div className={cn("p-2 rounded-lg shrink-0", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-slate-800")}>{method.icon}</div>
-                          <span className='font-bold text-sm'>{method.label}</span>
-                        </button>
-                      ))}
+                    <div className='space-y-3'>
+                      <div className='grid grid-cols-2 gap-2.5'>
+                        {TENDER_METHODS.map((method) => (
+                          <button
+                            key={method.id}
+                            type='button'
+                            onClick={() => {
+                              setPaymentMethod(method.id);
+                              setErrorMsg(null);
+                            }}
+                            className={cn(
+                              "flex items-center gap-3 min-h-[52px] px-3.5 py-3 rounded-xl border-2 transition-all text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary",
+                              paymentMethod === method.id
+                                ? "border-primary bg-primary/5 text-primary"
+                                : "border-slate-100 dark:border-dark-border hover:border-slate-300 dark:hover:border-slate-600",
+                            )}
+                          >
+                            <div className={cn("p-2 rounded-lg shrink-0", paymentMethod === method.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-slate-800")}>{method.icon}</div>
+                            <span className='font-bold text-sm'>{method.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                      {paymentMethod && paymentMethod !== "cash" && !exchangeDraft && (
+                        <input
+                          type='text'
+                          value={singleReference}
+                          onChange={(e) => setSingleReference(e.target.value)}
+                          placeholder={paymentMethod === "bank" ? "Bank name / transfer ref (optional)" : "Transaction / approval ref (optional)"}
+                          className='w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
+                        />
+                      )}
                     </div>
                   )}
 
                   {requiresPayment && isSplitMode && (
                     <div className='space-y-3'>
-                      <div className='space-y-2 max-h-44 overflow-y-auto pr-1'>
+                      <div className='space-y-2 max-h-52 overflow-y-auto pr-1'>
                         {splitRows.map((row, idx) => (
-                          <div key={row.id} className='flex items-center gap-2'>
-                            <select
-                              aria-label={`Payment method ${idx + 1}`}
-                              value={row.method}
-                              onChange={(e) => updateSplitRow(row.id, { method: e.target.value as SingleMethod })}
-                              className='h-11 px-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
-                            >
-                              {TENDER_METHODS.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.label}
-                                </option>
-                              ))}
-                            </select>
-                            <div className='relative flex-1'>
-                              <span className='absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400'>{currency}</span>
-                              <input
-                                type='number'
-                                min='0'
-                                step='0.01'
-                                placeholder='0.00'
-                                value={row.amount}
-                                onChange={(e) => updateSplitRow(row.id, { amount: e.target.value })}
-                                className='w-full h-11 pl-11 pr-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
-                              />
-                            </div>
-                            {splitRows.length > 1 && (
-                              <button
-                                type='button'
-                                aria-label={`Remove split row ${idx + 1}`}
-                                onClick={() => removeSplitRow(row.id)}
-                                className='min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer'
+                          <div key={row.id} className='space-y-1.5'>
+                            <div className='flex items-center gap-2'>
+                              <select
+                                aria-label={`Payment method ${idx + 1}`}
+                                value={row.method}
+                                onChange={(e) => updateSplitRow(row.id, { method: e.target.value as SingleMethod })}
+                                className='h-11 px-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
                               >
-                                <Trash2 size={15} />
-                              </button>
+                                {TENDER_METHODS.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className='relative flex-1'>
+                                <span className='absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400'>{currency}</span>
+                                <input
+                                  type='number'
+                                  min='0'
+                                  step='0.01'
+                                  placeholder='0.00'
+                                  value={row.amount}
+                                  onChange={(e) => updateSplitRow(row.id, { amount: e.target.value })}
+                                  className='w-full h-11 pl-11 pr-3 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/40'
+                                />
+                              </div>
+                              {splitRows.length > 1 && (
+                                <button
+                                  type='button'
+                                  aria-label={`Remove split row ${idx + 1}`}
+                                  onClick={() => removeSplitRow(row.id)}
+                                  className='min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer'
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </div>
+                            {row.method !== "cash" && (
+                              <input
+                                type='text'
+                                value={row.reference || ""}
+                                onChange={(e) => updateSplitRow(row.id, { reference: e.target.value })}
+                                placeholder={row.method === "bank" ? "Bank name / transfer ref (optional)" : "Card / UPI ref (optional)"}
+                                className='w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/40'
+                              />
                             )}
                           </div>
                         ))}

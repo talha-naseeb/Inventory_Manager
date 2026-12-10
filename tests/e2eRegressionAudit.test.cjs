@@ -140,17 +140,21 @@ test("E2E Regression & Audit Logs: full customer lifecycle via IPC boundary", as
     ],
     payments: [
       { method: "cash", amount: 150 },
-      { method: "card", amount: 80 },
+      { method: "bank", amount: 80, reference: "HBL-TXN-9988" },
     ],
   });
   assert.equal(order1.total, 248);
   assert.equal(order1.creditBalanceDue, 18);
   assert.equal(order1.shiftId, shift.id);
 
-  // Verify order details returns split payments & custom item
+  // Verify order details returns salesman, split payments (with bank ref), credit logs, and shift payouts
   const details = await invoke(ownerSender, "orders:getDetails", { orderId: order1Id });
+  assert.equal(details.staffName, "Counter Cashier");
   assert.equal(details.payments.length, 2);
+  assert.equal(details.payments[1].reference, "HBL-TXN-9988");
   assert.equal(details.creditBalanceDue, 18);
+  assert.equal(details.creditLogs.length, 1);
+  assert.equal(details.shiftPayouts.length, 2);
   assert.equal(details.items.length, 2);
 
   // 6. Real-time Customer Order #2: Walk-in partial payment rejected, full cash succeeds (100 + 10 tax = 110)
@@ -207,11 +211,11 @@ test("E2E Regression & Audit Logs: full customer lifecycle via IPC boundary", as
   assert.equal(closed.shift.countedCash, 388);
   assert.equal(closed.shift.variance, -2);
 
-  // 9. Verify Reports -> Sales Summary splits cash & card properly across mixed orders
+  // 9. Verify Reports -> Sales Summary splits cash & bank properly across mixed orders
   const summary = await invoke(ownerSender, "reports:getSalesSummary", {});
   assert.equal(summary.totalOrders, 2);
   assert.equal(summary.cashSales, 260); // 150 from split order1 + 110 from cash order2
-  assert.equal(summary.cardSales, 80);  // 80 from split order1
+  assert.equal(summary.bankSales, 80);  // 80 from split order1
 
   // 10. Verify System Audit Logs surface login, orders, stock, AND audit_logs (shifts, drawer events, returns)
   const activityCount = await invoke(ownerSender, "activity:count");
