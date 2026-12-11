@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2, Tag } from "lucide-react";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
@@ -25,6 +25,8 @@ interface CartItemProps {
   onUpdatePrice?: (newPrice: number) => void;
   onUpdateDiscount?: (discountAmount: number) => void;
   onToggleTaxExempt?: () => void;
+  autoFocusQty?: boolean;
+  onQtyEnter?: () => void;
 }
 
 export const CartItem: React.FC<CartItemProps> = ({
@@ -44,6 +46,8 @@ export const CartItem: React.FC<CartItemProps> = ({
   onUpdatePrice,
   onUpdateDiscount,
   onToggleTaxExempt,
+  autoFocusQty = false,
+  onQtyEnter,
 }) => {
   const { businessDetails } = useThemeStore();
   const profile = useBusinessProfile();
@@ -59,6 +63,14 @@ export const CartItem: React.FC<CartItemProps> = ({
   const quantityStep = normalizedUnit === "suit" ? 1 : 1;
 
   const [showDiscountInput, setShowDiscountInput] = useState(false);
+  const qtyInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (autoFocusQty && !isReturn && qtyInputRef.current) {
+      qtyInputRef.current.focus();
+      qtyInputRef.current.select();
+    }
+  }, [autoFocusQty, isReturn]);
 
   const handlePriceUpdate = (valStr: string) => {
     const val = parseFloat(valStr);
@@ -87,7 +99,9 @@ export const CartItem: React.FC<CartItemProps> = ({
         "p-3 rounded-2xl border transition-all duration-150 group",
         isReturn
           ? "bg-rose-50/50 dark:bg-rose-500/5 border-dashed border-rose-300 dark:border-rose-500/30"
-          : "bg-slate-50/70 dark:bg-dark-bg/50 border-slate-200/70 dark:border-dark-border hover:border-primary/40 hover:bg-white dark:hover:bg-dark-surface",
+          : autoFocusQty
+            ? "bg-primary/5 dark:bg-primary/10 border-primary ring-2 ring-primary/40"
+            : "bg-slate-50/70 dark:bg-dark-bg/50 border-slate-200/70 dark:border-dark-border hover:border-primary/40 hover:bg-white dark:hover:bg-dark-surface",
       )}
     >
       <div className='flex items-center gap-3'>
@@ -180,11 +194,18 @@ export const CartItem: React.FC<CartItemProps> = ({
                     <Minus size={12} strokeWidth={2.5} />
                   </button>
                   <input
+                    ref={qtyInputRef}
                     type='number'
                     step='0.01'
                     aria-label={`Quantity for ${name}`}
                     value={quantity}
                     onChange={(e) => handleQtyUpdate(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                        onQtyEnter?.();
+                      }
+                    }}
                     className='w-9 text-center text-xs font-bold tabular-nums bg-transparent border-none focus:outline-none text-primary'
                   />
                   <button

@@ -44,6 +44,10 @@ export const POS: React.FC = () => {
   const [wholesaleMode, setWholesaleMode] = useState(false);
   const [initialPaymentMethod, setInitialPaymentMethod] = useState<"cash" | "card" | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [lastScannedItemId, setLastScannedItemId] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const scanBufferRef = useRef<{ code: string; lastTime: number }>({ code: "", lastTime: 0 });
+  const scanNoticeTimerRef = useRef<number | null>(null);
 
   // Hold cart & Custom item popovers
   const [showHeldMenu, setShowHeldMenu] = useState(false);
@@ -230,34 +234,97 @@ export const POS: React.FC = () => {
     setIsCheckoutOpen(true);
   };
 
-  const handleScan = async (sku: string) => {
+  const showScanNotice = (type: "ok" | "error", text: string) => {
+    setScanNotice({ type, text });
+    if (scanNoticeTimerRef.current) window.clearTimeout(scanNoticeTimerRef.current);
+    scanNoticeTimerRef.current = window.setTimeout(() => setScanNotice(null), 3200);
+  };
+
+  const handleScan = async (rawInput: string, silentIfMissing = false): Promise<boolean> => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return false;
+    // Support optional quantity multiplier prefix: e.g. "3*GUL-001" or "3xGUL-001"
+    const multMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*[*xX]\s*(.+)$/);
+    const scanQty = multMatch ? Math.max(1, parseFloat(multMatch[1])) : 1;
+    const sku = (multMatch ? multMatch[2] : trimmed).trim();
+    const skuLower = sku.toLowerCase();
+
     try {
-      const product = products.find((p) => p.sku === sku);
-      if (product) {
-        usePOSStore.getState().addItem(product, wholesaleMode);
-      } else {
+      let product = products.find((p) => (p.sku || "").toLowerCase() === skuLower);
+      if (!product) {
         const p = await dbService.getProductBySku(sku);
         if (p) {
-          usePOSStore.getState().addItem(
-            {
-              id: p.id,
-              name: p.name,
-              sku: p.sku,
-              price: p.price,
-              wholesalePrice: p.wholesale_price,
-              costPrice: p.cost_price,
-              stock: p.stock,
-              image: p.image,
-              unit: p.unit || "item",
-            },
-            wholesaleMode,
-          );
+          product = {
+            id: p.id,
+            name: p.name,
+            sku: p.sku,
+            price: p.price,
+            wholesalePrice: p.wholesale_price,
+            costPrice: p.cost_price,
+            stock: p.stock,
+            image: p.image,
+            unit: p.unit || "item",
+            track_stock: p.track_stock,
+          };
         }
       }
+
+      if (!product) {
+        if (!silentIfMissing) showScanNotice("error", `Barcode "${sku}" not found in inventory`);
+        return false;
+      }
+
+      const store = usePOSStore.getState();
+      const existingBefore = store.cart.find((c) => c.productId === product!.id && !c.isCustom);
+      store.addItem(product, wholesaleMode);
+      const updatedItem = usePOSStore.getState().cart.find((c) => c.productId === product!.id && !c.isCustom);
+      if (updatedItem) {
+        if (scanQty > 1) {
+          const targetQty = existingBefore ? existingBefore.quantity + scanQty : scanQty;
+          usePOSStore.getState().updateQuantity(updatedItem.id, targetQty);
+        }
+        setLastScannedItemId(null);
+        requestAnimationFrame(() => setLastScannedItemId(updatedItem.id));
+      }
+      showScanNotice("ok", `Scanned: ${product.name} — type qty & press Enter`);
+      return true;
     } catch (error) {
       console.error("Scan error:", error);
+      if (!silentIfMissing) showScanNotice("error", `Failed to scan "${sku}"`);
+      return false;
     }
   };
+
+  // Always-on USB / Bluetooth hardware barcode gun listener (keyboard wedge)
+  useEffect(() => {
+    const onHardwareScan = (e: KeyboardEvent) => {
+      if (isCheckoutOpen || isShiftModalOpen || isScannerOpen || showCustomModal) return;
+      const target = e.target as HTMLElement | null;
+      const isEditable = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+      if (isEditable) return;
+
+      const now = Date.now();
+      if (e.key === "Enter") {
+        const code = scanBufferRef.current.code;
+        scanBufferRef.current = { code: "", lastTime: 0 };
+        if (code.length >= 3) {
+          e.preventDefault();
+          void handleScan(code);
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const gap = now - scanBufferRef.current.lastTime;
+        scanBufferRef.current = {
+          code: gap > 80 ? e.key : scanBufferRef.current.code + e.key,
+          lastTime: now,
+        };
+      }
+    };
+    window.addEventListener("keydown", onHardwareScan);
+    return () => window.removeEventListener("keydown", onHardwareScan);
+  });
 
   return (
     <div className='flex flex-col lg:flex-row h-full gap-4 lg:gap-6 max-w-400 mx-auto overflow-hidden text-slate-900 dark:text-white'>
@@ -268,10 +335,19 @@ export const POS: React.FC = () => {
             <Search className='absolute left-4 top-1/2 -translate-y-1/2 text-slate-400' size={18} />
             <Input
               ref={searchInputRef}
-              placeholder='Search products... (F2)'
+              placeholder='Search or scan barcode... (F2)'
               className='pl-11 h-12'
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={async (e) => {
+                if (e.key === "Enter" && search.trim()) {
+                  const matched = await handleScan(search.trim(), true);
+                  if (matched) {
+                    e.preventDefault();
+                    setSearch("");
+                  }
+                }
+              }}
             />
           </div>
           <div className='flex gap-2 w-full sm:w-auto items-center'>
@@ -343,6 +419,22 @@ export const POS: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {scanNotice && (
+          <div
+            className={cn(
+              "mb-2 px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center justify-between",
+              scanNotice.type === "ok"
+                ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                : "bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300",
+            )}
+          >
+            <span>{scanNotice.text}</span>
+            <button type='button' onClick={() => setScanNotice(null)} className='opacity-70 hover:opacity-100 cursor-pointer ml-2'>
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         <div className='flex flex-wrap items-center gap-2 pb-2.5'>
           <div className='flex gap-2 overflow-x-auto scrollbar-hide flex-1 min-w-0 py-0.5'>
@@ -579,6 +671,8 @@ export const POS: React.FC = () => {
                       onUpdatePrice={(newPrice) => updateItemPrice(item.id, newPrice)}
                       onUpdateDiscount={(amt) => updateItemDiscount(item.id, amt)}
                       onToggleTaxExempt={() => toggleItemTaxExempt(item.id)}
+                      autoFocusQty={lastScannedItemId === item.id}
+                      onQtyEnter={() => setLastScannedItemId(null)}
                     />
                   </Reorder.Item>
                 ))}
