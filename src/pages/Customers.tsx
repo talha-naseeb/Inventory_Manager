@@ -9,6 +9,7 @@ import { dbService } from "../services/database";
 import type { Customer } from "../types";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
+import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { Card } from "../components/ui/Card";
 import { usePermissions } from "../hooks/usePermissions";
 
@@ -116,14 +117,19 @@ export default function Customers() {
     }
   };
 
-  const handleDelete = async (customer: Customer) => {
-    if (!confirm(`Delete "${customer.name}"? Their order history will be kept but unlinked.`)) return;
+  const [pendingDeleteCustomer, setPendingDeleteCustomer] = useState<Customer | null>(null);
+  const handleDelete = (customer: Customer) => {
+    setPendingDeleteCustomer(customer);
+  };
+  const confirmDeleteCustomer = async () => {
+    if (!pendingDeleteCustomer) return;
     try {
-      await dbService.deleteCustomer(customer.id);
-      if (selectedCustomer?.id === customer.id) setSelectedCustomer(null);
+      await dbService.deleteCustomer(pendingDeleteCustomer.id);
+      if (selectedCustomer?.id === pendingDeleteCustomer.id) setSelectedCustomer(null);
+      setPendingDeleteCustomer(null);
       await loadCustomers();
     } catch (_err) {
-      alert("Failed to delete customer.");
+      setPendingDeleteCustomer(null);
     }
   };
 
@@ -388,6 +394,15 @@ export default function Customers() {
           </div>
         )}
       </AnimatePresence>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDeleteCustomer)}
+        title='Delete Customer'
+        message={`Delete "${pendingDeleteCustomer?.name || ""}"? Their order history will be kept but unlinked.`}
+        confirmLabel='Delete'
+        onConfirm={confirmDeleteCustomer}
+        onCancel={() => setPendingDeleteCustomer(null)}
+      />
     </div>
   );
 }

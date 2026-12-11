@@ -9,6 +9,7 @@ import { BrandModal } from "../components/inventory/BrandModal";
 import { StockAdjustModal } from "../components/inventory/StockAdjustModal";
 import { BulkImportModal } from "../components/inventory/BulkImportModal";
 import { LabelPrinterModal } from "../components/inventory/LabelPrinterModal";
+import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { dbService } from "../services/database";
 import { usePermissions } from "../hooks/usePermissions";
 import { useBusinessProfile } from "../hooks/useBusinessProfile";
@@ -89,16 +90,35 @@ export const Inventory: React.FC = () => {
     fetchInventory();
   }, [fetchBrands, fetchInventory]);
 
-  const handleDelete = async (id: string) => {
-    if (!confirm(`Are you sure you want to delete this ${productSingular}?`)) return;
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [pendingClearAll, setPendingClearAll] = useState(false);
 
+  const handleDelete = (id: string) => {
+    setPendingDeleteId(id);
+  };
+
+  const confirmDeleteProduct = async () => {
+    if (!pendingDeleteId) return;
     try {
-      await dbService.deleteProduct(id);
+      await dbService.deleteProduct(pendingDeleteId);
+      setPendingDeleteId(null);
       fetchInventory();
-      fetchBrands(); // Refresh counts
+      fetchBrands();
     } catch (error) {
       console.error("Failed to delete product:", error);
-      alert(`Failed to delete ${productSingular}. Please try again.`);
+      setPendingDeleteId(null);
+    }
+  };
+
+  const confirmClearAllProducts = async () => {
+    try {
+      await dbService.clearInventory();
+      setPendingClearAll(false);
+      fetchInventory();
+      fetchBrands();
+    } catch (error) {
+      console.error("Failed to delete all products:", error);
+      setPendingClearAll(false);
     }
   };
 
@@ -133,27 +153,9 @@ export const Inventory: React.FC = () => {
     else setSelectedProductIds(new Set(products.map(p => p.id)));
   };
 
-  const handleDeleteAllProducts = async () => {
-    if (products.length === 0) {
-      alert(`No ${productPlural} to delete.`);
-      return;
-    }
-
-    const confirmMessage = `⚠️ WARNING: This will permanently delete ALL ${products.length} ${products.length === 1 ? productSingular : productPlural}!\n\nThis action cannot be undone.\n\nAre you absolutely sure?`;
-
-    if (!confirm(confirmMessage)) return;
-    if (!confirm(`Last chance! Delete all ${productPlural}?`)) return;
-
-    try {
-      await dbService.clearInventory();
-
-      fetchInventory();
-      fetchBrands(); // Refresh counts
-      alert(`Successfully deleted ${products.length} ${products.length === 1 ? productSingular : productPlural}. Sales history and settings were kept.`);
-    } catch (error) {
-      console.error("Failed to delete all products:", error);
-      alert(`Failed to delete ${productPlural}. Please try again.`);
-    }
+  const handleDeleteAllProducts = () => {
+    if (products.length === 0) return;
+    setPendingClearAll(true);
   };
 
   const totalProducts = products.length;
@@ -468,10 +470,27 @@ export const Inventory: React.FC = () => {
           products={selectedProducts}
           onClose={() => {
             setIsLabelPrinterOpen(false);
-            // Don't clear selection, maybe they want to print more
           }}
         />
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDeleteId)}
+        title={`Delete ${productSingular}`}
+        message={`Are you sure you want to permanently delete this ${productSingular}?`}
+        confirmLabel='Delete'
+        onConfirm={confirmDeleteProduct}
+        onCancel={() => setPendingDeleteId(null)}
+      />
+
+      <ConfirmModal
+        isOpen={pendingClearAll}
+        title={`Delete All ${productPlural}`}
+        message={`This will permanently delete all ${products.length} ${products.length === 1 ? productSingular : productPlural}. Sales history and settings will be kept.`}
+        confirmLabel='Delete All'
+        onConfirm={confirmClearAllProducts}
+        onCancel={() => setPendingClearAll(false)}
+      />
     </div>
   );
 };

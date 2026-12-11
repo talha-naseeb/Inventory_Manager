@@ -117,8 +117,8 @@ test("E2E Regression & Audit Logs: full customer lifecycle via IPC boundary", as
   // 4. Cashier opens shift (float 200) and records Cash In (50) + Paid Out (20)
   const shift = await invoke(cashierSender, "shifts:open", { openingCash: 200, notes: "Morning counter" });
   assert.equal(shift.status, "open");
-  await invoke(cashierSender, "shifts:addDrawerEvent", { shiftId: shift.id, type: "cash_in", amount: 50, reason: "Small change" });
-  await invoke(cashierSender, "shifts:addDrawerEvent", { shiftId: shift.id, type: "paid_out", amount: 20, reason: "Tea" });
+  await invoke(cashierSender, "shifts:addDrawerEvent", { shiftId: shift.id, type: "cash_in", amount: 50, reason: "Small change", overridePin: "2580" }); // S1: cashier drawer needs owner override
+  await invoke(cashierSender, "shifts:addDrawerEvent", { shiftId: shift.id, type: "paid_out", amount: 20, reason: "Tea", overridePin: "2580" }); // S1: cashier drawer needs owner override
 
   // 5. Real-time Customer Order #1: 2x Cotton Shirt (200) with 20 item discount -> 180 + 18 tax = 198,
   //    plus 1x Custom Tailoring (50, taxExempt) -> total = 248.

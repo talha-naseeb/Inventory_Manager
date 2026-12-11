@@ -37,9 +37,12 @@ export const SyncStatus: React.FC = () => {
       </div>
 
       {status.pendingCount > 0 && (
-        <div className='flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-[10px] font-black uppercase tracking-widest animate-in fade-in slide-in-from-right-2'>
-          <RefreshCw size={12} className='animate-spin' />
-          <span>{status.pendingCount} Syncing</span>
+        <div
+          title='Saved safely on this device. Connect Cloud Sync (Supabase) in Settings if you want cloud backup.'
+          className='flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[10px] font-black uppercase tracking-widest'
+        >
+          <RefreshCw size={12} />
+          <span>{status.pendingCount} Local Queue</span>
         </div>
       )}
     </div>

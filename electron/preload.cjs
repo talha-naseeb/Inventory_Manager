@@ -75,6 +75,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     update: (payload) => call("staff:update", payload),
     delete: (payload) => call("staff:delete", payload),
   },
+  permissions: {
+    listSets: () => callEmpty("permissions:listSets"),
+    updateSet: (payload) => call("permissions:updateSet", payload),
+  },
   files: { selectProductImage: () => callEmpty("files:selectProductImage") },
   database: {
     clear: (payload) => call("database:clear", payload),
@@ -119,6 +123,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   license: {
     getStatus: () => callEmpty("license:getStatus"),
     activate: (key) => call("license:activate", { key }),
+  },
+  scanner: {
+    startPhone: () => callEmpty("scanner:startPhone"),
+    stopPhone: () => callEmpty("scanner:stopPhone"),
+    onPhoneScan: (callback) => subscribe("scanner:phoneScan", callback),
   },
   updates: {
     install: () => callEmpty("update:install"),

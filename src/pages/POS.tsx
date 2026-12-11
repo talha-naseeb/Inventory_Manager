@@ -117,7 +117,10 @@ export const POS: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchProducts(search, selectedCategory);
+    const timer = window.setTimeout(() => {
+      fetchProducts(search, selectedCategory);
+    }, search ? 150 : 0);
+    return () => window.clearTimeout(timer);
   }, [search, selectedCategory, fetchProducts]);
 
   useEffect(() => {
@@ -324,6 +327,17 @@ export const POS: React.FC = () => {
     };
     window.addEventListener("keydown", onHardwareScan);
     return () => window.removeEventListener("keydown", onHardwareScan);
+  });
+
+  // Subscribe to wireless scans coming from connected mobile phone over Shop Wi-Fi
+  useEffect(() => {
+    const unsubscribe = window.electronAPI?.scanner?.onPhoneScan?.(({ sku, qty }) => {
+      const input = qty > 1 ? `${qty}*${sku}` : sku;
+      void handleScan(input);
+    });
+    return () => {
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
   });
 
   return (

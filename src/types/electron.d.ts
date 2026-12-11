@@ -3,6 +3,18 @@ import type { Staff } from "./index";
 export {};
 
 type Result = { success: boolean; error?: string; [key: string]: unknown };
+type PermissionRules = {
+  discountMaxPercent: number | null;
+  discountMaxAmountMinor: number | null;
+  refundMaxAmountMinor: number | null;
+  canComp: boolean;
+  canVoid: boolean;
+  canOpenDrawer: boolean;
+  canEditPrice: boolean;
+  canViewCost: boolean;
+  canAdjustStock: boolean;
+};
+type PermissionSet = { id: string; storeId: string; name: string; rules: PermissionRules; isSystem: boolean };
 type DesktopSession = Staff & { storeId: string };
 type LoginResult =
   | { success: true; session: DesktopSession }
@@ -70,8 +82,12 @@ declare global {
     staff: {
       list: () => Promise<Staff[]>;
       create: (payload: { name: string; pin: string; role: string }) => Promise<Result>;
-      update: (payload: { id: string; name: string; pin?: string; role: string; status: string }) => Promise<Result>;
+      update: (payload: { id: string; name: string; pin?: string; role: string; status: string; permissionSetId?: string | null }) => Promise<Result>;
       delete: (payload: { id: string }) => Promise<Result>;
+    };
+    permissions: {
+      listSets: () => Promise<PermissionSet[]>;
+      updateSet: (payload: { id: string; rules: PermissionRules }) => Promise<Result>;
     };
     files: { selectProductImage: () => Promise<string | null> };
     database: {
@@ -88,7 +104,7 @@ declare global {
     shifts: {
       getActive: () => Promise<any | null>;
       open: (payload: { openingCash: number; notes?: string | null }) => Promise<any>;
-      addDrawerEvent: (payload: { shiftId: string; type: "cash_in" | "paid_out"; amount: number; reason?: string | null }) => Promise<any>;
+      addDrawerEvent: (payload: { shiftId: string; type: "cash_in" | "paid_out"; amount: number; reason?: string | null; overridePin?: string }) => Promise<any>;
       getSummary: (payload: { shiftId: string }) => Promise<any>;
       close: (payload: { shiftId: string; countedCash: number; notes?: string | null }) => Promise<any>;
       list: (payload?: { startDate?: string; endDate?: string; limit?: number }) => Promise<any[]>;
@@ -112,6 +128,11 @@ declare global {
     };
     system: { getInfo: () => Promise<any>; openLogFile: () => Promise<any> };
     license: { getStatus: () => Promise<any>; activate: (key: string) => Promise<{ success: boolean; expiresAt?: string; error?: string }> };
+    scanner?: {
+      startPhone: () => Promise<{ active: boolean; ip: string; port: number; url: string }>;
+      stopPhone: () => Promise<{ active: boolean }>;
+      onPhoneScan: (callback: (scan: { sku: string; qty: number }) => void) => () => void;
+    };
     updates: {
       install: () => Promise<void>;
       onAvailable: (callback: (info: { version: string }) => void) => () => void;

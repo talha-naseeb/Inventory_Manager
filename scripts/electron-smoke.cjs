@@ -15,8 +15,9 @@ const childEnv = {
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
 const needsVirtualDisplay = process.platform === "linux" && !childEnv.DISPLAY;
+const linuxFlags = process.platform === "linux" ? ["--no-sandbox", "--disable-gpu"] : [];
 const command = needsVirtualDisplay ? "xvfb-run" : electronPath;
-const args = needsVirtualDisplay ? ["-a", electronPath, "."] : ["."];
+const args = needsVirtualDisplay ? ["-a", electronPath, ...linuxFlags, "."] : [...linuxFlags, "."];
 const child = spawn(command, args, {
   cwd: repoRoot,
   env: childEnv,

@@ -6,6 +6,7 @@ import { cn } from "../lib/utils";
 import { dbService } from "../services/database";
 import { useThemeStore } from "../store/useThemeStore";
 import { Button } from "../components/ui/Button";
+import { ListSkeleton, StatsSkeleton } from "../components/ui/Skeleton";
 import { usePermissions } from "../hooks/usePermissions";
 import type { Shift } from "../types";
 
@@ -185,8 +186,7 @@ export const Reports: React.FC = () => {
     </div>
   );
 
-  const maxBrandRevenue = Math.max(...brandStats.map((b) => b.revenue), 1);
-  const maxProductSold = Math.max(...productStats.map((p) => p.totalSold), 1);
+  const totalStaffRevenue = staffStats.reduce((s, st) => s + st.revenue, 0) || 1;
 
   return (
     <div className='space-y-6 max-w-7xl mx-auto pb-12'>
@@ -231,8 +231,11 @@ export const Reports: React.FC = () => {
       </div>
 
       {isLoading ? (
-        <div className='flex items-center justify-center h-64'>
-          <div className='animate-spin rounded-full h-10 w-10 border-b-2 border-primary' />
+        <div className='space-y-6'>
+          <StatsSkeleton count={4} />
+          <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6'>
+            <ListSkeleton rows={5} />
+          </div>
         </div>
       ) : (
         <AnimatePresence mode='wait'>
@@ -317,30 +320,59 @@ export const Reports: React.FC = () => {
                     <p>No sales data for this period</p>
                   </div>
                 ) : (
-                  <div className='space-y-4'>
-                    {brandStats.map((brand, i) => (
-                      <div key={i} className='flex items-center gap-4'>
-                        <div className='w-32 text-sm font-semibold text-slate-700 dark:text-slate-300 truncate'>{brand.brandName || "No Brand"}</div>
-                        <div className='flex-1 bg-slate-100 dark:bg-slate-800 rounded-full h-8 overflow-hidden'>
-                          <motion.div
-                            initial={{ width: 0 }}
-                            animate={{ width: `${(brand.revenue / maxBrandRevenue) * 100}%` }}
-                            transition={{ duration: 0.6, delay: i * 0.05 }}
-                            className='h-full bg-linear-to-r from-primary to-primary/70 rounded-full flex items-center px-3'
+                  <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
+                    {(() => {
+                      const totalBrandRev = brandStats.reduce((s, b) => s + b.revenue, 0) || 1;
+                      return brandStats.map((brand, i) => {
+                        const sharePct = (brand.revenue / totalBrandRev) * 100;
+                        const profit = brand.profit ?? 0;
+                        const marginPct = brand.revenue > 0 ? (profit / brand.revenue) * 100 : 0;
+                        return (
+                          <div
+                            key={i}
+                            className='p-5 rounded-2xl border border-slate-200 dark:border-dark-border bg-slate-50/70 dark:bg-dark-bg/50 hover:border-primary/50 hover:shadow-md transition-all flex flex-col justify-between gap-4'
                           >
-                            <span className='text-white text-xs font-bold whitespace-nowrap'>
-                              {currency} {brand.revenue.toFixed(0)}
-                            </span>
-                          </motion.div>
-                        </div>
-                        <div className='w-36 text-right shrink-0'>
-                          <p className='text-sm font-bold text-slate-900 dark:text-white'>{brand.orderCount} orders</p>
-                          <p className={cn('text-xs font-semibold', (brand.profit ?? 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500')}>
-                            Profit: {currency} {(brand.profit ?? 0).toFixed(0)}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
+                            <div className='flex items-start justify-between gap-2'>
+                              <div className='flex items-center gap-2.5 min-w-0'>
+                                <span
+                                  className={cn(
+                                    "w-8 h-8 rounded-xl flex items-center justify-center text-xs font-black shrink-0",
+                                    i === 0 ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300",
+                                  )}
+                                >
+                                  #{i + 1}
+                                </span>
+                                <h4 className='text-sm font-bold text-slate-900 dark:text-white truncate'>{brand.brandName || "Unbranded"}</h4>
+                              </div>
+                              <span className='px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0'>
+                                {sharePct.toFixed(1)}%
+                              </span>
+                            </div>
+
+                            <div>
+                              <p className='text-[11px] font-semibold uppercase tracking-wider text-slate-400'>Net Revenue</p>
+                              <p className='text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5'>
+                                {currency} {brand.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </p>
+                            </div>
+
+                            <div className='flex items-center justify-between pt-3 border-t border-slate-200/70 dark:border-dark-border text-xs'>
+                              <span className='font-semibold text-slate-500 dark:text-slate-400'>{brand.orderCount} orders</span>
+                              <span
+                                className={cn(
+                                  "inline-flex items-center px-2.5 py-0.5 rounded-full font-bold",
+                                  profit >= 0
+                                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                    : "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+                                )}
+                              >
+                                Profit {currency} {profit.toFixed(0)} ({marginPct.toFixed(0)}%)
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()}
                   </div>
                 )}
               </div>
@@ -361,39 +393,52 @@ export const Reports: React.FC = () => {
                     <p>No product sales data for this period</p>
                   </div>
                 ) : (
-                  <div className='space-y-3'>
-                    {productStats.map((product, i) => (
-                      <div key={i} className='flex items-center gap-4 p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors'>
+                  <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
+                    {productStats.map((product, i) => {
+                      const profit = product.profit ?? 0;
+                      const marginPct = product.revenue > 0 ? (profit / product.revenue) * 100 : 0;
+                      return (
                         <div
-                          className={cn(
-                            "w-8 h-8 rounded-full flex items-center justify-center text-sm font-black",
-                            i === 0 ? "bg-amber-100 text-amber-600" : i === 1 ? "bg-slate-100 text-slate-600" : i === 2 ? "bg-orange-100 text-orange-600" : "bg-slate-50 text-slate-400",
-                          )}
+                          key={i}
+                          className='p-5 rounded-2xl border border-slate-200 dark:border-dark-border bg-slate-50/70 dark:bg-dark-bg/50 hover:border-primary/50 hover:shadow-md transition-all flex flex-col justify-between gap-4'
                         >
-                          {i < 3 ? <Award size={14} /> : i + 1}
-                        </div>
-                        <div className='flex-1'>
-                          <p className='font-semibold text-sm text-slate-900 dark:text-white'>{product.productName}</p>
-                          <div className='w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 mt-1.5'>
-                            <motion.div
-                              initial={{ width: 0 }}
-                              animate={{ width: `${(product.totalSold / maxProductSold) * 100}%` }}
-                              transition={{ duration: 0.5, delay: i * 0.04 }}
-                              className='h-full bg-primary rounded-full'
-                            />
+                          <div className='flex items-start justify-between gap-2'>
+                            <div
+                              className={cn(
+                                "w-8 h-8 rounded-xl flex items-center justify-center text-xs font-black shrink-0",
+                                i === 0 ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : i === 1 ? "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200" : i === 2 ? "bg-orange-100 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300" : "bg-slate-200/70 dark:bg-slate-800 text-slate-500",
+                              )}
+                            >
+                              {i < 3 ? <Award size={15} /> : `#${i + 1}`}
+                            </div>
+                            <span className='px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0'>
+                              {product.totalSold} sold
+                            </span>
+                          </div>
+
+                          <h4 className='font-bold text-sm text-slate-900 dark:text-white line-clamp-2 min-h-[2.5rem]'>{product.productName}</h4>
+
+                          <div className='pt-3 border-t border-slate-200/70 dark:border-dark-border flex items-end justify-between gap-2'>
+                            <div>
+                              <p className='text-[11px] font-semibold uppercase tracking-wider text-slate-400'>Revenue</p>
+                              <p className='text-lg font-black text-slate-900 dark:text-white tabular-nums'>
+                                {currency} {product.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </p>
+                            </div>
+                            <span
+                              className={cn(
+                                "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0",
+                                profit >= 0
+                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                  : "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+                              )}
+                            >
+                              +{currency} {profit.toFixed(0)} ({marginPct.toFixed(0)}%)
+                            </span>
                           </div>
                         </div>
-                        <div className='text-right'>
-                          <p className='text-sm font-bold text-slate-900 dark:text-white'>{product.totalSold} sold</p>
-                          <p className='text-xs text-slate-500'>
-                            {currency} {product.revenue.toFixed(2)}
-                          </p>
-                          <p className={cn('text-xs font-semibold', (product.profit ?? 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500')}>
-                            Profit: {currency} {(product.profit ?? 0).toFixed(2)}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -490,29 +535,48 @@ export const Reports: React.FC = () => {
                     <p>No staff sales data for this period</p>
                   </div>
                 ) : (
-                  <div className='space-y-3'>
-                    {staffStats.map((staff, i) => (
-                      <div key={i} className='flex items-center gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50'>
+                  <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
+                    {staffStats.map((staff, i) => {
+                      const avgOrder = staff.orderCount > 0 ? staff.revenue / staff.orderCount : 0;
+                      const sharePct = (staff.revenue / totalStaffRevenue) * 100;
+                      return (
                         <div
-                          className={cn(
-                            "w-10 h-10 rounded-full flex items-center justify-center font-black text-sm",
-                            i === 0 ? "bg-amber-100 text-amber-700" : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300",
-                          )}
+                          key={i}
+                          className='p-5 rounded-2xl border border-slate-200 dark:border-dark-border bg-slate-50/70 dark:bg-dark-bg/50 hover:border-primary/50 hover:shadow-md transition-all flex flex-col justify-between gap-4'
                         >
-                          {i === 0 ? "🏆" : i + 1}
+                          <div className='flex items-start justify-between gap-2'>
+                            <div className='flex items-center gap-2.5 min-w-0'>
+                              <div
+                                className={cn(
+                                  "w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0",
+                                  i === 0 ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300",
+                                )}
+                              >
+                                {i === 0 ? <Award size={16} /> : `#${i + 1}`}
+                              </div>
+                              <h4 className='font-bold text-sm text-slate-900 dark:text-white truncate'>{staff.staffName || "Unknown"}</h4>
+                            </div>
+                            <span className='px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0'>
+                              {sharePct.toFixed(1)}%
+                            </span>
+                          </div>
+
+                          <div>
+                            <p className='text-[11px] font-semibold uppercase tracking-wider text-slate-400'>Net Revenue</p>
+                            <p className='text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5'>
+                              {currency} {staff.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </p>
+                          </div>
+
+                          <div className='flex items-center justify-between pt-3 border-t border-slate-200/70 dark:border-dark-border text-xs'>
+                            <span className='font-semibold text-slate-500 dark:text-slate-400'>{staff.orderCount} orders</span>
+                            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'>
+                              Avg {currency} {avgOrder.toFixed(0)}/order
+                            </span>
+                          </div>
                         </div>
-                        <div className='flex-1'>
-                          <p className='font-bold text-slate-900 dark:text-white'>{staff.staffName || "Unknown"}</p>
-                          <p className='text-xs text-slate-500'>{staff.orderCount} orders processed</p>
-                        </div>
-                        <div className='text-right'>
-                          <p className='font-bold text-slate-900 dark:text-white'>
-                            {currency} {staff.revenue.toFixed(2)}
-                          </p>
-                          <p className='text-xs text-slate-500'>revenue</p>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { flushSync } from "react-dom";
 import { LayoutDashboard, ShoppingCart, Package, Users, Settings, Moon, Sun, ChevronLeft, ChevronRight, LogOut, History, BarChart2, Truck, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useThemeStore } from "../../store/useThemeStore";
@@ -60,6 +61,54 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
   const handleConfirmLogout = () => {
     setIsLogoutModalOpen(false);
     logout();
+  };
+
+  const handleThemeToggle = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
+    };
+    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (!doc.startViewTransition || prefersReduced) {
+      toggleDarkMode();
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const switchingToDark = !isDarkMode;
+
+    document.documentElement.classList.toggle("theme-transition-reverse", !switchingToDark);
+    const transition = doc.startViewTransition(() => {
+      // Apply the dark class synchronously inside the View Transition callback
+      // so the browser captures the exact target theme with zero post-transition flash.
+      document.documentElement.classList.toggle("dark", switchingToDark);
+      flushSync(() => {
+        toggleDarkMode();
+      });
+    });
+
+    transition.ready
+      .then(() => {
+        const clipPath = [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`];
+        document.documentElement.animate(
+          { clipPath: switchingToDark ? clipPath : [...clipPath].reverse() },
+          {
+            duration: 480,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            fill: "both",
+            pseudoElement: switchingToDark ? "::view-transition-new(root)" : "::view-transition-old(root)",
+          },
+        );
+      })
+      .catch(() => {});
+
+    transition.finished
+      .finally(() => {
+        document.documentElement.classList.remove("theme-transition-reverse");
+      })
+      .catch(() => {});
   };
 
   return (
@@ -212,7 +261,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
           <h2 className='text-xl font-bold font-display'>{PAGE_TITLES[currentPage] || currentPage}</h2>
           <div className='flex items-center space-x-4'>
             <SyncStatus />
-            <Button variant='ghost' size='icon' aria-label='Toggle dark mode' onClick={toggleDarkMode} className='rounded-full cursor-pointer'>
+            <Button variant='ghost' size='icon' aria-label='Toggle dark mode' onClick={handleThemeToggle} className='rounded-full cursor-pointer'>
               {isDarkMode ? <Sun size={20} className='text-amber-500' /> : <Moon size={20} className='text-slate-600' />}
             </Button>
             <div className='w-px h-6 bg-slate-200 dark:bg-dark-border' />

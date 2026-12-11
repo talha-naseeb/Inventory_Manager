@@ -1,5 +1,6 @@
 const { log } = require("./logger.cjs");
 const { hashPin, verifyPin } = require("./pinService.cjs");
+const { SYSTEM_PERMISSION_SETS, defaultRulesForRole, systemSetId } = require("./permissionService.cjs");
 
 async function ensureColumn(db, table, column, definition) {
   const columns = await db.all(`PRAGMA table_info(${table})`);
@@ -598,6 +599,43 @@ async function runMigrations(db) {
               cost_price_minor = COALESCE((SELECT p.cost_price_minor FROM products p WHERE p.id = order_items.product_id), 0)
           WHERE product_id IS NOT NULL AND COALESCE(cost_price_minor, 0) = 0
         `);
+      }
+    },
+    {
+      name: "019_permission_sets",
+      up: async (db) => {
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS permission_sets (
+            id TEXT PRIMARY KEY,
+            store_id TEXT NOT NULL DEFAULT 'default',
+            name TEXT NOT NULL,
+            rules_json TEXT NOT NULL,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (store_id, name)
+          )
+        `);
+        await ensureColumn(db, "staff", "permission_set_id", "TEXT");
+        // Seed system sets for the default store idempotently; other stores
+        // fall back to role defaults in permissionService.resolveRules.
+        for (const set of SYSTEM_PERMISSION_SETS) {
+          await db.run(
+            "INSERT OR IGNORE INTO permission_sets (id, store_id, name, rules_json, is_system) VALUES (?, 'default', ?, ?, 1)",
+            [systemSetId("default", set.key), set.name, JSON.stringify(defaultRulesForRole(set.role))],
+          );
+        }
+        await db.run("CREATE INDEX IF NOT EXISTS idx_permission_sets_store ON permission_sets(store_id)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_staff_permission_set ON staff(permission_set_id)");
+      }
+    },
+    {
+      name: "020_large_inventory_indexes",
+      up: async (db) => {
+        await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_sku_nocase ON products(store_id, sku COLLATE NOCASE)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_name_nocase ON products(store_id, name COLLATE NOCASE)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_category ON products(store_id, category)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_brand ON products(store_id, brand_id)");
       }
     }
   ];

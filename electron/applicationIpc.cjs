@@ -16,6 +16,8 @@ const {
 const { emptyPayload } = require("./ipcRouter.cjs");
 const { BackupError, encryptBackup, decryptBackup, validateRestoredDb } = require("./backupService.cjs");
 const shiftService = require("./shiftService.cjs");
+const permissionService = require("./permissionService.cjs");
+const phoneScannerService = require("./phoneScannerService.cjs");
 
 const BUSINESS_TYPES = ["textile", "grocery", "icecream", "electronics", "pharmacy", "bakery", "restaurant", "general"];
 // Canonical capability/mode ids live in src/config/businessModes.ts (the UI's single source of
@@ -152,6 +154,104 @@ function registerApplicationIpc({
   activateLicense,
   getSyncManager,
 }) {
+  // --- S1 permission sets with limits (main-process enforcement) ---
+  async function staffRules(staffId, storeId) {
+    const staff = await db.get("SELECT id,name,role,status,permission_set_id FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [staffId, storeId]);
+    if (!staff) return { staff: null, rules: permissionService.defaultRulesForRole("cashier") };
+    let setRow = null;
+    if (staff.permission_set_id) {
+      setRow = await db.get("SELECT * FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [staff.permission_set_id, storeId]);
+    }
+    return { staff, rules: permissionService.resolveRules(staff, setRow) };
+  }
+
+  // Returns approver staff row if overridePin belongs to a different active
+  // staff member whose own rules pass `check`; otherwise null.
+  async function findOverrideApprover(overridePin, session, check) {
+    if (!overridePin) return null;
+    const rows = await db.all("SELECT id,name,role,status,pin,pin_hash,permission_set_id FROM staff WHERE id!=? AND status='active' AND (store_id=? OR store_id='default')", [session.id, session.storeId]);
+    for (const row of rows) {
+      if (!(verifyPin(overridePin, row.pin_hash) || (!row.pin_hash && row.pin === overridePin))) continue;
+      const { rules } = await staffRules(row.id, session.storeId);
+      if (check(rules).allowed) return row;
+      return null; // PIN matched a person, but their limit does not cover it
+    }
+    return null;
+  }
+
+  // Throws SecurityError PERMISSION_LIMIT when denied and no valid override.
+  // Returns { approver } (null when the actor was within their own limit).
+  async function authorizeWithOverride({ session, overridePin, check }) {
+    const { rules } = await staffRules(session.id, session.storeId);
+    const result = check(rules);
+    if (result.allowed) return { approver: null };
+    const approver = await findOverrideApprover(overridePin, session, check);
+    if (approver) return { approver, denial: result };
+    throw new SecurityError("PERMISSION_LIMIT", result.message, { action: result.action, denial: result });
+  }
+
+  async function auditOverride(session, approver, action, entityType, entityId, details) {
+    if (!approver) return;
+    await db.run(
+      "INSERT INTO audit_logs (id,store_id,staff_id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?,?,?)",
+      [crypto.randomUUID(), session.storeId, session.id, "permission.override", entityType, entityId,
+       JSON.stringify({ action, approvedByStaffId: approver.id, approvedByName: approver.name, ...details })],
+    );
+  }
+
+  const toMinorUnits = (value) => Math.round((Number(value) || 0) * 100);
+
+  // Estimate cart subtotal/discount in minor units mirroring
+  // posTransactionDomain.calculateSaleLines. Product prices come from the DB
+  // (payload prices are stripped for non-custom items by validateOrderItem);
+  // custom items use their payload price. Unknown products contribute 0 here
+  // and are rejected later by the domain with PRODUCT_NOT_FOUND.
+  async function estimateOrderDiscount(storeId, payload) {
+    let subtotalMinor = 0;
+    let lineDiscountMinor = 0;
+    for (const item of payload.items) {
+      let priceMinor = 0;
+      if (item.isCustom) {
+        priceMinor = toMinorUnits(item.price);
+      } else if (item.productId) {
+        const product = await db.get("SELECT price,wholesale_price,price_minor,wholesale_price_minor FROM products WHERE id=? AND store_id=?", [item.productId, storeId]);
+        if (product) {
+          priceMinor = item.priceType === "wholesale"
+            ? (product.wholesale_price_minor || toMinorUnits(product.wholesale_price))
+            : (product.price_minor || toMinorUnits(product.price));
+        }
+      }
+      const lineSubtotal = Math.round(priceMinor * item.quantity);
+      subtotalMinor += lineSubtotal;
+      lineDiscountMinor += Math.min(lineSubtotal, toMinorUnits(item.discountAmount || 0));
+    }
+    const netMinor = Math.max(0, subtotalMinor - lineDiscountMinor);
+    const cartDiscountMinor = Math.min(netMinor, payload.discountType === "percent"
+      ? Math.round(netMinor * (payload.discountValue || 0) / 100)
+      : toMinorUnits(payload.discountValue || 0));
+    return { subtotalMinor, discountMinor: lineDiscountMinor + cartDiscountMinor };
+  }
+
+  // Estimate return value from the original order's item prices
+  // (price_minor snapshot). Approximation: ignores original line/cart
+  // discount allocation, so it can slightly overstate refund value — the
+  // safe direction for a limit check. Documented in the S1 report.
+  async function estimateReturnValueMinor(storeId, orderId, items) {
+    const rows = await db.all("SELECT product_id,price,price_minor,is_custom,name FROM order_items WHERE order_id=? AND store_id=?", [orderId, storeId]);
+    let totalMinor = 0;
+    for (const item of items) {
+      let priceMinor = 0;
+      if (item.isCustom) {
+        priceMinor = toMinorUnits(item.price);
+      } else {
+        const row = rows.find((r) => r.product_id && r.product_id === item.productId);
+        if (row) priceMinor = row.price_minor || toMinorUnits(row.price);
+      }
+      totalMinor += Math.round(priceMinor * item.quantity);
+    }
+    return totalMinor;
+  }
+
   router.public("auth:getBootstrapState", emptyPayload, () => sessionManager.getBootstrapState());
   router.public("auth:login", (payload) => {
     assertExactKeys(payload, ["pin"]);
@@ -261,11 +361,13 @@ function registerApplicationIpc({
   });
 
   router.secure("products:search", "pos:use", (payload) => {
-    assertExactKeys(payload, ["search", "category", "brand"]);
+    assertExactKeys(payload, ["search", "category", "brand", "limit", "offset"]);
     return {
       search: readString(payload.search || "", "search", { max: 160 }),
       category: readString(payload.category || "", "category", { max: 160 }),
       brand: readString(payload.brand || "", "brand", { max: 160 }),
+      limit: payload.limit !== undefined ? readNumber(Number(payload.limit), "limit", { integer: true, min: 1, max: 500 }) : 200,
+      offset: payload.offset !== undefined ? readNumber(Number(payload.offset), "offset", { integer: true, min: 0, max: 1_000_000 }) : 0,
     };
   }, ({ payload, session }) => searchProducts(db, { ...payload, store_id: session.storeId }));
   router.secure("products:getFilterChips", "pos:use", emptyPayload, async ({ session }) => {
@@ -282,7 +384,15 @@ function registerApplicationIpc({
   router.secure("products:getBySku", "pos:use", (payload) => {
     assertExactKeys(payload, ["sku"]);
     return { sku: readString(payload.sku, "sku", { min: 1, max: 80 }) };
-  }, ({ payload, session }) => db.get("SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.sku=? AND p.store_id=?", [payload.sku, session.storeId]));
+  }, ({ payload, session }) => db.get("SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.sku=? COLLATE NOCASE AND p.store_id=?", [payload.sku, session.storeId]));
+  router.secure("scanner:startPhone", "pos:use", emptyPayload, async ({ event }) => {
+    return phoneScannerService.startPhoneScanner((scan) => {
+      if (event?.sender && !event.sender.isDestroyed?.()) {
+        event.sender.send("scanner:phoneScan", scan);
+      }
+    });
+  });
+  router.secure("scanner:stopPhone", "pos:use", emptyPayload, async () => phoneScannerService.stopPhoneScanner());
   router.secure("products:getRolls", "inventory:manage", (payload) => {
     assertExactKeys(payload, ["productId"]);
     return { productId: id(payload.productId, "productId") };
@@ -423,16 +533,22 @@ function registerApplicationIpc({
   });
   router.secure("orders:getReturns", "sales:view", (payload) => { assertExactKeys(payload, ["orderId"]); return { orderId: id(payload.orderId, "orderId") }; }, ({ payload, session }) => db.all("SELECT * FROM returns WHERE order_id=? AND store_id=? ORDER BY created_at DESC", [payload.orderId, session.storeId]));
   router.secure("orders:create", "pos:use", (payload) => {
-    assertExactKeys(payload, ["requestId", "orderId", "customerId", "customerName", "paymentMethod", "payments", "discountType", "discountValue", "taxEnabled", "storeCreditUsed", "items"]);
+    assertExactKeys(payload, ["requestId", "orderId", "customerId", "customerName", "paymentMethod", "payments", "discountType", "discountValue", "taxEnabled", "storeCreditUsed", "items", "overridePin"]);
     return {
       requestId: id(payload.requestId, "requestId"), orderId: id(payload.orderId, "orderId"), customerId: payload.customerId ? id(payload.customerId, "customerId") : null, customerName: optionalString(payload.customerName, "customerName", 160),
       paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi"]),
       ...(payload.payments !== undefined ? { payments: readArray(payload.payments, "payments", { min: 1, max: 10 }).map(validateOrderPayment) } : {}),
       discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }),
       taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled"), storeCreditUsed: readNumber(payload.storeCreditUsed ?? 0, "storeCreditUsed", { min: 0 }), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem),
+      overridePin: payload.overridePin ? validatePin(payload.overridePin, "overridePin") : null,
     };
   }, async ({ payload, session }) => {
-    return createOrder(db, { ...payload, storeId: session.storeId, staffId: session.id });
+    const { overridePin, ...orderPayload } = payload;
+    const estimate = await estimateOrderDiscount(session.storeId, orderPayload);
+    const { approver } = await authorizeWithOverride({ session, overridePin, check: (rules) => permissionService.checkDiscount(rules, estimate) });
+    const result = await createOrder(db, { ...orderPayload, storeId: session.storeId, staffId: session.id });
+    await auditOverride(session, approver, "discount", "order", orderPayload.orderId, estimate);
+    return result;
   });
 
   router.secure("shifts:getActive", "pos:use", emptyPayload, ({ session }) => shiftService.getActiveShift(db, session.storeId));
@@ -441,14 +557,21 @@ function registerApplicationIpc({
     return { openingCash: readNumber(Number(payload.openingCash ?? 0), "openingCash", { min: 0, max: 1_000_000_000 }), notes: optionalString(payload.notes, "notes", 500) };
   }, ({ payload, session }) => shiftService.openShift(db, { storeId: session.storeId, staffId: session.id, ...payload }));
   router.secure("shifts:addDrawerEvent", "pos:use", (payload) => {
-    assertExactKeys(payload, ["shiftId", "type", "amount", "reason"]);
+    assertExactKeys(payload, ["shiftId", "type", "amount", "reason", "overridePin"]);
     return {
       shiftId: id(payload.shiftId, "shiftId"),
       type: readEnum(payload.type, "type", ["cash_in", "paid_out"]),
       amount: readNumber(Number(payload.amount), "amount", { min: 0.01, max: 1_000_000_000 }),
       reason: optionalString(payload.reason, "reason", 300),
+      overridePin: payload.overridePin ? validatePin(payload.overridePin, "overridePin") : null,
     };
-  }, ({ payload, session }) => shiftService.addDrawerEvent(db, { storeId: session.storeId, staffId: session.id, ...payload }));
+  }, async ({ payload, session }) => {
+    const { overridePin, ...eventPayload } = payload;
+    const { approver } = await authorizeWithOverride({ session, overridePin, check: (rules) => permissionService.checkDrawer(rules) });
+    const result = await shiftService.addDrawerEvent(db, { storeId: session.storeId, staffId: session.id, ...eventPayload });
+    await auditOverride(session, approver, "drawer", "shift", eventPayload.shiftId, { type: eventPayload.type, amount: eventPayload.amount });
+    return result;
+  });
   router.secure("shifts:getSummary", "pos:use", (payload) => {
     assertExactKeys(payload, ["shiftId"]);
     return { shiftId: id(payload.shiftId, "shiftId") };
@@ -466,16 +589,26 @@ function registerApplicationIpc({
     return { ...dates, limit: readNumber(payload?.limit ?? 50, "limit", { integer: true, min: 1, max: 200 }) };
   }, ({ payload, session }) => shiftService.listShifts(db, { storeId: session.storeId, ...payload }));
   router.secure("returns:create", "returns:process", (payload) => {
-    assertExactKeys(payload, ["requestId", "returnId", "orderId", "balanceOutcome", "items"]);
-    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), orderId: id(payload.orderId, "orderId"), balanceOutcome: readEnum(payload.balanceOutcome || "cash_refund", "balanceOutcome", ["cash_refund", "store_credit"]), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem) };
+    assertExactKeys(payload, ["requestId", "returnId", "orderId", "balanceOutcome", "items", "overridePin"]);
+    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), orderId: id(payload.orderId, "orderId"), balanceOutcome: readEnum(payload.balanceOutcome || "cash_refund", "balanceOutcome", ["cash_refund", "store_credit"]), items: readArray(payload.items, "items", { min: 1, max: 500 }).map(validateOrderItem), overridePin: payload.overridePin ? validatePin(payload.overridePin, "overridePin") : null };
   }, async ({ payload, session }) => {
-    return recordReturn(db, { ...payload, storeId: session.storeId, staffId: session.id });
+    const { overridePin, ...returnPayload } = payload;
+    const amountMinor = await estimateReturnValueMinor(session.storeId, returnPayload.orderId, returnPayload.items);
+    const { approver } = await authorizeWithOverride({ session, overridePin, check: (rules) => permissionService.checkRefund(rules, { amountMinor }) });
+    const result = await recordReturn(db, { ...returnPayload, storeId: session.storeId, staffId: session.id });
+    await auditOverride(session, approver, "refund", "return", returnPayload.returnId, { amountMinor, orderId: returnPayload.orderId });
+    return result;
   });
   router.secure("exchanges:finalize", "returns:process", (payload) => {
-    assertExactKeys(payload, ["requestId", "returnId", "replacementOrderId", "originalOrderId", "returnedItems", "replacementItems", "paymentMethod", "balanceOutcome", "discountType", "discountValue", "taxEnabled"]);
-    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), replacementOrderId: id(payload.replacementOrderId, "replacementOrderId"), originalOrderId: id(payload.originalOrderId, "originalOrderId"), returnedItems: readArray(payload.returnedItems, "returnedItems", { min: 1, max: 500 }).map(validateOrderItem), replacementItems: readArray(payload.replacementItems, "replacementItems", { min: 1, max: 500 }).map(validateOrderItem), paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi", "exchange"]), balanceOutcome: readEnum(payload.balanceOutcome || "none", "balanceOutcome", ["none", "cash_refund", "store_credit", "extra_paid"]), discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }), taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled") };
+    assertExactKeys(payload, ["requestId", "returnId", "replacementOrderId", "originalOrderId", "returnedItems", "replacementItems", "paymentMethod", "balanceOutcome", "discountType", "discountValue", "taxEnabled", "overridePin"]);
+    return { requestId: id(payload.requestId, "requestId"), returnId: id(payload.returnId, "returnId"), replacementOrderId: id(payload.replacementOrderId, "replacementOrderId"), originalOrderId: id(payload.originalOrderId, "originalOrderId"), returnedItems: readArray(payload.returnedItems, "returnedItems", { min: 1, max: 500 }).map(validateOrderItem), replacementItems: readArray(payload.replacementItems, "replacementItems", { min: 1, max: 500 }).map(validateOrderItem), paymentMethod: readEnum(payload.paymentMethod || "cash", "paymentMethod", ["cash", "card", "bank", "credit", "mixed", "upi", "exchange"]), balanceOutcome: readEnum(payload.balanceOutcome || "none", "balanceOutcome", ["none", "cash_refund", "store_credit", "extra_paid"]), discountType: readEnum(payload.discountType || "fixed", "discountType", ["fixed", "percent"]), discountValue: readNumber(payload.discountValue ?? 0, "discountValue", { min: 0, max: 1_000_000_000 }), taxEnabled: readBoolean(payload.taxEnabled ?? false, "taxEnabled"), overridePin: payload.overridePin ? validatePin(payload.overridePin, "overridePin") : null };
   }, async ({ payload, session }) => {
-    return finalizeExchange(db, { ...payload, storeId: session.storeId, staffId: session.id });
+    const { overridePin, ...exchangePayload } = payload;
+    const amountMinor = await estimateReturnValueMinor(session.storeId, exchangePayload.originalOrderId, exchangePayload.returnedItems);
+    const { approver } = await authorizeWithOverride({ session, overridePin, check: (rules) => permissionService.checkRefund(rules, { amountMinor }) });
+    const result = await finalizeExchange(db, { ...exchangePayload, storeId: session.storeId, staffId: session.id });
+    await auditOverride(session, approver, "refund", "return", exchangePayload.returnId, { amountMinor, orderId: exchangePayload.originalOrderId });
+    return result;
   });
 
   router.secure("inventory:adjustStock", "inventory:manage", (payload) => { assertExactKeys(payload, ["productId", "adjustment", "reason"]); return { productId: id(payload.productId, "productId"), adjustment: readNumber(payload.adjustment, "adjustment", { min: -1_000_000, max: 1_000_000 }), reason: optionalString(payload.reason, "reason", 500) }; }, async ({ payload, session }) => {
@@ -696,9 +829,58 @@ function registerApplicationIpc({
   }, async ({ payload, session }) => { const totalAmount = payload.items.reduce((sum, item) => sum + item.totalCost, 0); const prior = await db.get("SELECT * FROM purchase_orders WHERE id=? AND store_id=?", [payload.id, session.storeId]); const ops = [{ sql: "INSERT INTO purchase_orders (id,store_id,supplier_id,reference_number,notes,total_amount) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET supplier_id=excluded.supplier_id,reference_number=excluded.reference_number,notes=excluded.notes,total_amount=excluded.total_amount,version=version+1", params: [payload.id, session.storeId, payload.supplierId, payload.referenceNumber, payload.notes, totalAmount] }, { sql: "DELETE FROM purchase_order_items WHERE purchase_order_id=? AND store_id=?", params: [payload.id, session.storeId] }, ...payload.items.map((item) => ({ sql: "INSERT INTO purchase_order_items (id,store_id,purchase_order_id,product_id,name,sku,cost_price,quantity,total_cost) VALUES (?,?,?,?,?,?,?,?,?)", params: [crypto.randomUUID(), session.storeId, payload.id, item.productId, item.name, item.sku, item.costPrice, item.quantity, item.totalCost] }))]; await db.transaction(ops); await queueOperation(db, session.storeId, prior ? "PO_UPDATE" : "PO_CREATE", payload.id, { ...payload, total_amount: totalAmount }, prior); return { success: true, id: payload.id }; });
   router.secure("procurement:receiveOrder", "procurement:manage", (payload) => { assertExactKeys(payload, ["id"]); return { id: id(payload.id) }; }, async ({ payload, session }) => { const po = await db.get("SELECT id,reference_number,status FROM purchase_orders WHERE id=? AND store_id=?", [payload.id, session.storeId]); if (!po) throw new Error("Purchase order not found"); if (po.status !== "pending") throw new Error("Only pending purchase orders can be received"); const items = await db.all("SELECT * FROM purchase_order_items WHERE purchase_order_id=? AND store_id=?", [payload.id, session.storeId]); const now = new Date().toISOString(); const ops = []; for (const item of items) { if (!item.product_id) continue; const product = await db.get("SELECT stock FROM products WHERE id=? AND store_id=?", [item.product_id, session.storeId]); if (!product) continue; const newStock = Number(product.stock || 0) + Number(item.quantity || 0); ops.push({ sql: "UPDATE products SET stock=? WHERE id=? AND store_id=?", params: [newStock, item.product_id, session.storeId] }, { sql: "INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)", params: [crypto.randomUUID(), session.storeId, item.product_id, "STOCK_IN", item.quantity, product.stock, newStock, `Received from PO #${po.reference_number || po.id.slice(0, 8)}`, session.id] }); } ops.push({ sql: "UPDATE purchase_orders SET status='received',received_at=? WHERE id=? AND store_id=?", params: [now, payload.id, session.storeId] }); await db.transaction(ops); await queueOperation(db, session.storeId, "PO_UPDATE", payload.id, { id: payload.id, status: "received", received_at: now }); return { success: true }; });
 
-  router.secure("staff:list", "staff:manage", emptyPayload, ({ session }) => db.all("SELECT id,name,role,status,created_at FROM staff WHERE store_id=? OR store_id='default' ORDER BY name", [session.storeId]));
+  router.secure("staff:list", "staff:manage", emptyPayload, ({ session }) => db.all("SELECT id,name,role,status,permission_set_id,permission_set_id AS permissionSetId,created_at FROM staff WHERE store_id=? OR store_id='default' ORDER BY name", [session.storeId]));
+  router.secure("permissions:listSets", "staff:manage", emptyPayload, async ({ session }) => {
+    const rows = await db.all("SELECT id,store_id,name,rules_json,is_system,created_at,updated_at FROM permission_sets WHERE store_id=? OR store_id='default' ORDER BY is_system DESC, name", [session.storeId]);
+    return rows.map((row) => {
+      let rules;
+      try { rules = permissionService.normalizeRules(JSON.parse(row.rules_json)); } catch { rules = permissionService.defaultRulesForRole("cashier"); }
+      return { id: row.id, storeId: row.store_id, name: row.name, rules, isSystem: row.is_system === 1, createdAt: row.created_at, updatedAt: row.updated_at };
+    });
+  });
+  router.secure("permissions:updateSet", "staff:manage", (payload) => {
+    assertExactKeys(payload, ["id", "rules"]);
+    assertPlainObject(payload.rules, "rules");
+    return { id: id(payload.id, "id"), rules: payload.rules };
+  }, async ({ payload, session }) => {
+    const set = await db.get("SELECT * FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
+    if (!set) return { success: false, error: "Permission set not found." };
+    let rules;
+    try {
+      rules = permissionService.normalizeRules(payload.rules, permissionService.defaultRulesForRole("cashier"));
+    } catch (error) {
+      return { success: false, error: error.message, code: error.code || "INVALID_PERMISSION_RULES" };
+    }
+    if (set.is_system === 1 && set.name === "Owner") {
+      const weakened = permissionService.ALL_RULES.some((key) => rules[key] !== permissionService.UNLIMITED_RULES[key]);
+      if (weakened) return { success: false, error: "The Owner permission set cannot be weakened." };
+    }
+    await db.run("UPDATE permission_sets SET rules_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", [JSON.stringify(rules), payload.id]);
+    await db.run(
+      "INSERT INTO audit_logs (id,store_id,staff_id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?,?,?)",
+      [crypto.randomUUID(), session.storeId, session.id, "permission.set_updated", "permission_set", payload.id, JSON.stringify({ name: set.name, rules })],
+    );
+    return { success: true, id: payload.id, rules };
+  });
   router.secure("staff:create", "staff:manage", (payload) => { assertExactKeys(payload, ["name", "pin", "role"]); return { name: readString(payload.name, "name", { min: 2, max: 80 }), pin: validatePin(payload.pin), role: readEnum(payload.role, "role", STAFF_ROLES) }; }, async ({ payload, session }) => { const rows = await db.all("SELECT pin,pin_hash FROM staff WHERE store_id=? OR store_id='default'", [session.storeId]); if (rows.some((row) => verifyPin(payload.pin, row.pin_hash) || (!row.pin_hash && row.pin === payload.pin))) return { success: false, error: "A staff member with this PIN already exists." }; const staffId = crypto.randomUUID(); await db.run("INSERT INTO staff (id,store_id,name,pin,pin_hash,role,status,requires_pin_setup) VALUES (?,?,?,'',?,?,'active',0)", [staffId, session.storeId, payload.name, hashPin(payload.pin), payload.role]); return { success: true, id: staffId }; });
-  router.secure("staff:update", "staff:manage", (payload) => { assertExactKeys(payload, ["id", "name", "pin", "role", "status"]); return { id: id(payload.id), name: readString(payload.name, "name", { min: 2, max: 80 }), pin: payload.pin ? validatePin(payload.pin) : null, role: readEnum(payload.role, "role", STAFF_ROLES), status: readEnum(payload.status, "status", STAFF_STATUSES) }; }, async ({ payload, session }) => { if (payload.id === session.id && (payload.status !== "active" || !["owner", "admin"].includes(payload.role))) return { success: false, error: "You cannot remove your own administrative access." }; if (payload.pin) { const rows = await db.all("SELECT id,pin,pin_hash FROM staff WHERE id!=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]); if (rows.some((row) => verifyPin(payload.pin, row.pin_hash) || (!row.pin_hash && row.pin === payload.pin))) return { success: false, error: "Another staff member already uses this PIN." }; await db.run("UPDATE staff SET name=?,role=?,status=?,pin='',pin_hash=? WHERE id=? AND (store_id=? OR store_id='default')", [payload.name, payload.role, payload.status, hashPin(payload.pin), payload.id, session.storeId]); } else await db.run("UPDATE staff SET name=?,role=?,status=? WHERE id=? AND (store_id=? OR store_id='default')", [payload.name, payload.role, payload.status, payload.id, session.storeId]); return { success: true }; });
+  router.secure("staff:update", "staff:manage", (payload) => { assertExactKeys(payload, ["id", "name", "pin", "role", "status", "permissionSetId"]); return { id: id(payload.id), name: readString(payload.name, "name", { min: 2, max: 80 }), pin: payload.pin ? validatePin(payload.pin) : null, role: readEnum(payload.role, "role", STAFF_ROLES), status: readEnum(payload.status, "status", STAFF_STATUSES), permissionSetId: payload.permissionSetId === undefined ? undefined : (payload.permissionSetId ? id(payload.permissionSetId, "permissionSetId") : null) }; }, async ({ payload, session }) => {
+    if (payload.id === session.id && (payload.status !== "active" || !["owner", "admin"].includes(payload.role))) return { success: false, error: "You cannot remove your own administrative access." };
+    const existing = await db.get("SELECT id,permission_set_id FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
+    if (!existing) return { success: false, error: "Staff member not found." };
+    const permissionSetId = payload.permissionSetId === undefined ? existing.permission_set_id : payload.permissionSetId;
+    if (permissionSetId) {
+      const set = await db.get("SELECT id FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [permissionSetId, session.storeId]);
+      if (!set) return { success: false, error: "Permission set not found." };
+    }
+    if (payload.pin) {
+      const rows = await db.all("SELECT id,pin,pin_hash FROM staff WHERE id!=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
+      if (rows.some((row) => verifyPin(payload.pin, row.pin_hash) || (!row.pin_hash && row.pin === payload.pin))) return { success: false, error: "Another staff member already uses this PIN." };
+      await db.run("UPDATE staff SET name=?,role=?,status=?,permission_set_id=?,pin='',pin_hash=? WHERE id=? AND (store_id=? OR store_id='default')", [payload.name, payload.role, payload.status, permissionSetId, hashPin(payload.pin), payload.id, session.storeId]);
+    } else {
+      await db.run("UPDATE staff SET name=?,role=?,status=?,permission_set_id=? WHERE id=? AND (store_id=? OR store_id='default')", [payload.name, payload.role, payload.status, permissionSetId, payload.id, session.storeId]);
+    }
+    return { success: true };
+  });
   router.secure("staff:delete", "staff:manage", (payload) => { assertExactKeys(payload, ["id"]); return { id: id(payload.id) }; }, async ({ payload, session }) => { if (payload.id === session.id) return { success: false, error: "You cannot delete your own account." }; await db.run("DELETE FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]); return { success: true }; });
 
   router.secure("database:clear", "database:manage", (payload) => { assertExactKeys(payload, ["type"]); return { type: readEnum(payload.type, "type", CLEAR_TYPES) }; }, ({ payload, session }) => clearData(db, payload.type, session.storeId));

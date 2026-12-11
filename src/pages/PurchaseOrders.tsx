@@ -8,6 +8,7 @@ import { usePermissions } from "../hooks/usePermissions";
 import { cn } from "../lib/utils";
 import { POModal } from "../components/inventory/POModal";
 import { SupplierModal } from "../components/inventory/SupplierModal";
+import { ConfirmModal } from "../components/ui/ConfirmModal";
 
 interface Supplier {
   id: string;
@@ -87,15 +88,19 @@ export const PurchaseOrders: React.FC = () => {
     setIsPOModalOpen(true);
   };
 
-  const handleReceivePO = async (po: PO) => {
-    if (!confirm(`Are you sure you want to receive PO #${po.referenceNumber || po.id.slice(0,8)}? This will increase product stock.`)) return;
-    
+  const [pendingReceivePO, setPendingReceivePO] = useState<PO | null>(null);
+  const handleReceivePO = (po: PO) => {
+    setPendingReceivePO(po);
+  };
+  const confirmReceivePO = async () => {
+    if (!pendingReceivePO) return;
     try {
-      await dbService.receivePurchaseOrder(po.id);
+      await dbService.receivePurchaseOrder(pendingReceivePO.id);
+      setPendingReceivePO(null);
       fetchOrders();
     } catch (err) {
       console.error("Failed to receive PO:", err);
-      alert("Error receiving PO. See logs.");
+      setPendingReceivePO(null);
     }
   };
 
@@ -301,6 +306,16 @@ export const PurchaseOrders: React.FC = () => {
           supplier={selectedSupplier}
         />
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(pendingReceivePO)}
+        title='Receive Purchase Order'
+        message={`Receive PO #${pendingReceivePO?.referenceNumber || pendingReceivePO?.id.slice(0, 8) || ""}? This will add the ordered quantities into product stock.`}
+        confirmLabel='Receive Stock'
+        variant='primary'
+        onConfirm={confirmReceivePO}
+        onCancel={() => setPendingReceivePO(null)}
+      />
     </div>
   );
 };
