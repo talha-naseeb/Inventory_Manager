@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, session, shell } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 const { db, initDb } = require("./db.cjs");
 const { log, logStartup, getLogFilePath } = require("./logger.cjs");
@@ -47,13 +48,30 @@ function installContentSecurityPolicy() {
   });
 }
 
+function resolveAppIconPath() {
+  const candidates = [
+    path.join(__dirname, "..", "build", "icon.png"),
+    path.join(__dirname, "..", "dist", "icon.png"),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createWindow() {
   const isDev = !app.isPackaged;
+  const appIconPath = resolveAppIconPath();
+  if (process.platform === "darwin" && app.dock && appIconPath) {
+    try {
+      app.dock.setIcon(nativeImage.createFromPath(appIconPath));
+    } catch {
+      // ignore dock icon error on headless/test environments
+    }
+  }
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 960,
     minHeight: 640,
+    icon: appIconPath,
     show: !isSmokeTest,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

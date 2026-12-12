@@ -151,14 +151,11 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
 
         {/* Logo Section */}
         <div className={cn("relative h-20 flex items-center px-5 border-b overflow-hidden", isLightSidebar ? "border-slate-200/80" : "border-white/15")}>
-          <div
-            className={cn(
-              "w-10 h-10 rounded-xl flex-shrink-0 flex items-center justify-center font-black shadow-md",
-              isGradientSidebar ? "bg-white/15 backdrop-blur border border-white/25 text-white" : "bg-primary text-white shadow-primary/20",
-            )}
-          >
-            I
-          </div>
+          <img
+            src='./icon.png'
+            alt='InventoriMan'
+            className='w-10 h-10 rounded-xl flex-shrink-0 shadow-md object-cover'
+          />
           {isSidebarExpanded && (
             <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} className='ml-3 font-bold text-xl tracking-tight font-display'>
               InventoriMan
