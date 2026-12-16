@@ -1,6 +1,14 @@
 const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, session, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+
+const isSmokeTest = process.env.INVENTORIMAN_SMOKE_TEST === "1";
+const smokeUserDataPath = process.env.INVENTORIMAN_SMOKE_USER_DATA;
+const distPath = path.join(__dirname, "../dist");
+const devOrigin = "http://localhost:5173";
+
+if (isSmokeTest && smokeUserDataPath) app.setPath("userData", smokeUserDataPath);
+
 const { db, initDb } = require("./db.cjs");
 const { log, logStartup, getLogFilePath } = require("./logger.cjs");
 const { initLicenseTable, getLicenseStatus, activateLicense } = require("./licenseService.cjs");
@@ -16,13 +24,6 @@ const { SessionManager, isTrustedRendererUrl } = require("./ipcSecurity.cjs");
 const { createIpcRouter } = require("./ipcRouter.cjs");
 const { registerApplicationIpc } = require("./applicationIpc.cjs");
 const { buildContentSecurityPolicy } = require("./contentSecurityPolicy.cjs");
-
-const isSmokeTest = process.env.INVENTORIMAN_SMOKE_TEST === "1";
-const smokeUserDataPath = process.env.INVENTORIMAN_SMOKE_USER_DATA;
-const distPath = path.join(__dirname, "../dist");
-const devOrigin = "http://localhost:5173";
-
-if (isSmokeTest && smokeUserDataPath) app.setPath("userData", smokeUserDataPath);
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app-assets", privileges: { standard: true, secure: true, supportFetchAPI: true } },

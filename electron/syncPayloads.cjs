@@ -17,20 +17,29 @@ const TABLE_BY_ACTION = {
   SUPPLIER_DELETE: "suppliers",
   PO_CREATE: "purchase_orders",
   PO_UPDATE: "purchase_orders",
+  PRODUCT_VARIANT_UPSERT: "product_variants",
+  PRODUCT_VARIANT_DELETE: "product_variants",
+  ORDER_PAYMENT_UPSERT: "order_payments",
+  SHIFT_UPSERT: "shifts",
+  ROLL_UPSERT: "rolls",
 };
 
 const TABLE_COLUMNS = {
-  brands: ["id", "store_id", "name", "description", "logo", "created_at"],
-  products: ["id", "store_id", "name", "description", "sku", "brand_id", "price", "wholesale_price", "cost_price", "image", "stock", "unit", "meters_per_unit", "hsn_code", "tax_rate", "created_at"],
-  customers: ["id", "store_id", "name", "phone", "email", "address", "store_credit_balance", "created_at"],
-  orders: ["id", "store_id", "customer_id", "customer_name", "subtotal", "discount", "tax", "total", "payment_method", "store_credit_used", "status", "staff_id", "original_order_id", "returned_items_json", "created_at"],
-  returns: ["id", "store_id", "order_id", "replacement_order_id", "return_value", "items_json", "status", "balance_outcome", "amount_due", "remaining_balance", "created_at"],
-  inventory_logs: ["id", "store_id", "product_id", "action_type", "quantity", "previous_stock", "current_stock", "reason", "staff_id", "created_at"],
-  customer_credit_logs: ["id", "store_id", "customer_id", "source_type", "source_id", "order_id", "amount", "balance_after", "note", "created_at"],
+  brands: ["id", "store_id", "name", "description", "logo", "version", "created_at"],
+  products: ["id", "store_id", "name", "description", "sku", "brand_id", "category", "price", "wholesale_price", "cost_price", "price_minor", "wholesale_price_minor", "cost_price_minor", "image", "stock", "unit", "meters_per_unit", "hsn_code", "tax_rate", "track_stock", "version", "created_at"],
+  product_variants: ["id", "store_id", "product_id", "size", "color", "sku", "price", "price_minor", "wholesale_price", "wholesale_price_minor", "cost_price", "cost_price_minor", "stock", "version", "created_at"],
+  customers: ["id", "store_id", "name", "phone", "email", "address", "store_credit_balance", "store_credit_balance_minor", "version", "created_at"],
+  orders: ["id", "store_id", "customer_id", "customer_name", "subtotal", "discount", "tax", "total", "subtotal_minor", "discount_minor", "tax_minor", "total_minor", "payment_method", "store_credit_used", "store_credit_used_minor", "credit_balance_due", "credit_balance_due_minor", "shift_id", "status", "staff_id", "original_order_id", "returned_items_json", "version", "created_at"],
+  order_payments: ["id", "store_id", "order_id", "method", "amount", "amount_minor", "reference", "version", "created_at"],
+  shifts: ["id", "store_id", "staff_id", "opened_at", "closed_at", "opening_cash", "opening_cash_minor", "expected_cash", "expected_cash_minor", "counted_cash", "counted_cash_minor", "variance", "variance_minor", "status", "notes", "version", "created_at"],
+  returns: ["id", "store_id", "order_id", "replacement_order_id", "return_value", "return_value_minor", "items_json", "status", "balance_outcome", "amount_due", "remaining_balance", "shift_id", "version", "created_at"],
+  rolls: ["id", "store_id", "product_id", "roll_number", "initial_length", "current_length", "unit", "status", "version", "created_at", "updated_at"],
+  inventory_logs: ["id", "store_id", "product_id", "action_type", "quantity", "previous_stock", "current_stock", "reason", "staff_id", "version", "created_at"],
+  customer_credit_logs: ["id", "store_id", "customer_id", "source_type", "source_id", "order_id", "amount", "balance_after", "note", "version", "created_at"],
   suppliers: ["id", "store_id", "name", "contact_person", "phone", "email", "address", "version", "created_at"],
   purchase_orders: ["id", "store_id", "supplier_id", "status", "total_amount", "reference_number", "notes", "received_at", "version", "created_at"],
-  purchase_order_items: ["id", "store_id", "purchase_order_id", "product_id", "name", "sku", "cost_price", "quantity", "total_cost", "created_at"],
-  order_items: ["id", "store_id", "order_id", "product_id", "name", "price", "quantity", "total", "price_type", "unit", "tax_rate", "tax_amount", "created_at"],
+  purchase_order_items: ["id", "store_id", "purchase_order_id", "product_id", "name", "sku", "cost_price", "quantity", "total_cost", "version", "created_at"],
+  order_items: ["id", "store_id", "order_id", "product_id", "name", "price", "quantity", "total", "price_type", "unit", "tax_rate", "tax_amount", "version", "created_at"],
 };
 
 const CAMEL_TO_SNAKE = {
@@ -135,6 +144,19 @@ function prepareSyncOperation({ actionType, entityId, payload }) {
     preparedPayload = toPOPayload(payload);
   } else {
     preparedPayload = normalizePayloadForTable(table, payload);
+  }
+
+  if (actionType === "INVENTORY_ADJUST") {
+    if (!preparedPayload.action_type) {
+      preparedPayload.action_type = Number(preparedPayload.quantity || 0) >= 0 ? "STOCK_IN" : "STOCK_OUT";
+    }
+    if (preparedPayload.quantity !== undefined && Number(preparedPayload.quantity) < 0) {
+      preparedPayload.quantity = Math.abs(Number(preparedPayload.quantity));
+    }
+  } else if (actionType === "ORDER_RETURN") {
+    if (!preparedPayload.items_json && Array.isArray(payload?.items)) {
+      preparedPayload.items_json = JSON.stringify(payload.items);
+    }
   }
 
   const storeId = preparedPayload.store_id || payload?.store_id || "default";

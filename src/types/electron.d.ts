@@ -123,8 +123,8 @@ declare global {
       autoResolveAllConflicts: () => Promise<any>;
     };
     cloud: {
-      signIn: (payload: { url?: string; key?: string; email: string; password: string; storeId?: string; storeName?: string }) => Promise<{ success: boolean; storeId?: string; storeName?: string; userEmail?: string; error?: string }>;
-      signUp: (payload: { url?: string; key?: string; email: string; password: string; storeName?: string }) => Promise<{ success: boolean; requiresEmailConfirmation?: boolean; storeId?: string; storeName?: string; userEmail?: string; message?: string; error?: string }>;
+      signIn: (payload: { url?: string; key?: string; email: string; password: string; storeId?: string; storeName?: string }) => Promise<{ success: boolean; storeId?: string; storeName?: string; userEmail?: string; migration?: { migrated: boolean; totalAdopted: number; queuedCount: number } | null; error?: string }>;
+      signUp: (payload: { url?: string; key?: string; email: string; password: string; storeName?: string }) => Promise<{ success: boolean; requiresEmailConfirmation?: boolean; storeId?: string; storeName?: string; userEmail?: string; message?: string; migration?: { migrated: boolean; totalAdopted: number; queuedCount: number } | null; error?: string }>;
       signOut: () => Promise<Result>;
       getSession: () => Promise<any>;
     };
