@@ -16,6 +16,7 @@ function createMemoryDb() {
   sqlite.pragma("foreign_keys = ON");
 
   return {
+    raw: sqlite,
     close: () => sqlite.close(),
     all: async (sql, params = []) => sqlite.prepare(sql).all(...params),
     get: async (sql, params = []) => sqlite.prepare(sql).get(...params),
@@ -123,6 +124,21 @@ test("migrations seed business profile settings defaults", async () => {
   db.close();
 });
 
+test("migrations seed cloud activation setting keys", async () => {
+  const db = await migratedDb();
+  const rows = await db.all("SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)", ["cloud_store_id", "cloud_store_name", "cloud_user_email", "cloud_auth_session"]);
+  const settings = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+
+  assert.deepEqual(settings, {
+    cloud_auth_session: "",
+    cloud_store_id: "",
+    cloud_store_name: "",
+    cloud_user_email: "",
+  });
+
+  db.close();
+});
+
 test("migrations upgrade legacy settings table for business profile upserts", async () => {
   const db = createMemoryDb();
   await db.run("CREATE TABLE settings (key TEXT, value TEXT)");
@@ -176,7 +192,9 @@ test("checkout creates an order and decrements product stock", async () => {
   const product = await db.get("SELECT stock FROM products WHERE id = ?", ["prod-1"]);
   const orderItems = await db.all("SELECT * FROM order_items WHERE order_id = ?", ["order-1"]);
 
-  assert.deepEqual(result, { id: "order-1", success: true });
+  assert.equal(result.id, "order-1");
+  assert.equal(result.success, true);
+  assert.equal(result.total, 200);
   assert.equal(product.stock, 3);
   assert.equal(orderItems.length, 1);
 
@@ -214,8 +232,8 @@ test("return records the return and restores product stock", async () => {
 
   assert.equal(product.stock, 2);
   assert.equal(returnRow.return_value, 100);
-  assert.equal(returnedItems[0].unit, "suit");
-  assert.equal(order.status, "returned");
+  assert.equal(returnedItems[0].unit, "item");
+  assert.equal(order.status, "partially_returned");
 
   db.close();
 });
@@ -244,7 +262,7 @@ test("return rejects quantities greater than the original purchase", async () =>
       value: 200,
       items: [{ productId: "prod-1", name: "Cotton Suit", quantity: 2, price: 100, total: 200 }],
     }),
-    /exceeds purchased quantity/,
+    /exceeds.*remaining quantity/,
   );
 
   db.close();
@@ -311,10 +329,10 @@ test("exchange finalization atomically records return and replacement order", as
 
   assert.equal(result.success, true);
   assert.equal(returnRow.replacement_order_id, "order-exchange");
-  assert.equal(returnItems[0].unit, "yard");
+  assert.equal(returnItems[0].unit, "item");
   assert.equal(returnRow.balance_outcome, "none");
   assert.equal(replacementOrder.original_order_id, "order-original");
-  assert.equal(replacementReturnedItems[0].unit, "yard");
+  assert.equal(replacementReturnedItems[0].unit, "item");
   assert.equal(replacementOrder.total, 0);
   assert.equal(oldProduct.stock, 3);
   assert.equal(newProduct.stock, 4);
@@ -428,7 +446,7 @@ test("exchange finalization rejects over-return without changing stock", async (
     replacementItems: [{ productId: "new-1", name: "New Shirt", price: 100, quantity: 1, total: 100, priceType: "retail" }],
     paymentMethod: "exchange",
     balanceOutcome: "none",
-  }), /exceeds remaining quantity/);
+  }), /exceeds.*remaining quantity/);
 
   const returns = await db.all("SELECT * FROM returns");
   const oldProduct = await db.get("SELECT stock FROM products WHERE id = ?", ["old-1"]);
@@ -452,12 +470,13 @@ test("sync operation mapping covers core queued actions", () => {
   assert.equal(prepareSyncOperation({ actionType: "UNKNOWN", entityId: "x", payload: {} }), null);
 });
 
-test("staff PIN hashes verify without storing the original PIN", async () => {
+test("fresh installs require owner PIN enrollment instead of using a shared default", async () => {
   const db = await migratedDb();
-  const owner = await db.get("SELECT pin, pin_hash FROM staff WHERE role = 'owner'");
+  const owner = await db.get("SELECT pin, pin_hash, requires_pin_setup FROM staff WHERE role = 'owner'");
 
   assert.equal(owner.pin, "");
-  assert.equal(verifyPin("123456", owner.pin_hash), true);
+  assert.equal(owner.pin_hash, null);
+  assert.equal(owner.requires_pin_setup, 1);
 
   const hash = hashPin("654321");
   assert.equal(hash.includes("654321"), false);

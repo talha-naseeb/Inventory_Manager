@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   Search, UserPlus, Phone, Mail, MapPin,
   ShoppingBag, Trash2, Edit2, ChevronRight,
@@ -9,6 +9,7 @@ import { dbService } from "../services/database";
 import type { Customer } from "../types";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
+import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { Card } from "../components/ui/Card";
 import { usePermissions } from "../hooks/usePermissions";
 
@@ -40,20 +41,7 @@ export default function Customers() {
   const [loadingOrders, setLoadingOrders] = useState(false);
   const { isAdmin, isOwner } = usePermissions();
 
-  useEffect(() => {
-    loadCustomers();
-  }, []);
-
-  useEffect(() => {
-    const q = search.toLowerCase();
-    setFiltered(customers.filter((c) =>
-      c.name.toLowerCase().includes(q) ||
-      (c.phone || "").includes(q) ||
-      (c.email || "").toLowerCase().includes(q)
-    ));
-  }, [search, customers]);
-
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     setIsLoading(true);
     try {
       const rows = await dbService.searchCustomers(search);
@@ -63,7 +51,20 @@ export default function Customers() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [search]);
+
+  useEffect(() => {
+    loadCustomers();
+  }, [loadCustomers]);
+
+  useEffect(() => {
+    const q = search.toLowerCase();
+    setFiltered(customers.filter((c) =>
+      c.name.toLowerCase().includes(q) ||
+      (c.phone || "").includes(q) ||
+      (c.email || "").toLowerCase().includes(q)
+    ));
+  }, [search, customers]);
 
   const loadCustomerOrders = async (customerId: string) => {
     setLoadingOrders(true);
@@ -116,14 +117,19 @@ export default function Customers() {
     }
   };
 
-  const handleDelete = async (customer: Customer) => {
-    if (!confirm(`Delete "${customer.name}"? Their order history will be kept but unlinked.`)) return;
+  const [pendingDeleteCustomer, setPendingDeleteCustomer] = useState<Customer | null>(null);
+  const handleDelete = (customer: Customer) => {
+    setPendingDeleteCustomer(customer);
+  };
+  const confirmDeleteCustomer = async () => {
+    if (!pendingDeleteCustomer) return;
     try {
-      await dbService.deleteCustomer(customer.id);
-      if (selectedCustomer?.id === customer.id) setSelectedCustomer(null);
+      await dbService.deleteCustomer(pendingDeleteCustomer.id);
+      if (selectedCustomer?.id === pendingDeleteCustomer.id) setSelectedCustomer(null);
+      setPendingDeleteCustomer(null);
       await loadCustomers();
     } catch (_err) {
-      alert("Failed to delete customer.");
+      setPendingDeleteCustomer(null);
     }
   };
 
@@ -388,6 +394,15 @@ export default function Customers() {
           </div>
         )}
       </AnimatePresence>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDeleteCustomer)}
+        title='Delete Customer'
+        message={`Delete "${pendingDeleteCustomer?.name || ""}"? Their order history will be kept but unlinked.`}
+        confirmLabel='Delete'
+        onConfirm={confirmDeleteCustomer}
+        onCancel={() => setPendingDeleteCustomer(null)}
+      />
     </div>
   );
 }

@@ -5,17 +5,18 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const { isDarkMode, primaryColor, accentColor, sidebarColor } = useThemeStore();
 
   useEffect(() => {
+    const root = document.documentElement;
+
     // Update data-theme or class for dark mode
     if (isDarkMode) {
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.setProperty("color-scheme", "dark");
+      root.classList.add("dark");
+      root.style.setProperty("color-scheme", "dark");
     } else {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.style.setProperty("color-scheme", "light");
+      root.classList.remove("dark");
+      root.style.setProperty("color-scheme", "light");
     }
 
     // Inject CSS variables for primary, accent and sidebar colors
-    const root = document.documentElement;
     root.style.setProperty("--primary-color", primaryColor);
     root.style.setProperty("--accent-color", accentColor);
 

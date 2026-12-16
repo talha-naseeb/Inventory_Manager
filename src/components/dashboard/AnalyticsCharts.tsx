@@ -8,8 +8,16 @@ interface AnalyticsChartsProps {
 }
 
 export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ salesData, categoryData }) => {
-  const { businessDetails } = useThemeStore();
+  const { businessDetails, isDarkMode, primaryColor } = useThemeStore();
   const currency = businessDetails.currency;
+  const gridStroke = isDarkMode ? "#334155" : "#e2e8f0";
+  const tooltipStyle = {
+    backgroundColor: isDarkMode ? "#0f172a" : "#ffffff",
+    border: `1px solid ${isDarkMode ? "#334155" : "#e2e8f0"}`,
+    borderRadius: "12px",
+    color: isDarkMode ? "#f8fafc" : "#0f172a",
+    boxShadow: "0 10px 15px -3px rgb(0 0 0 / 0.15)",
+  };
 
   return (
     <div className='grid grid-cols-1 lg:grid-cols-2 gap-6'>
@@ -31,24 +39,19 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ salesData, cat
             <AreaChart data={salesData} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id='colorSales' x1='0' y1='0' x2='0' y2='1'>
-                  <stop offset='5%' stopColor='#6366f1' stopOpacity={0.1} />
-                  <stop offset='95%' stopColor='#6366f1' stopOpacity={0} />
+                  <stop offset='5%' stopColor={primaryColor} stopOpacity={0.22} />
+                  <stop offset='95%' stopColor={primaryColor} stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray='3 3' vertical={false} stroke='#e2e8f0' opacity={0.5} />
+              <CartesianGrid strokeDasharray='3 3' vertical={false} stroke={gridStroke} opacity={0.6} />
               <XAxis dataKey='name' axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 600, fill: "#94a3b8" }} dy={10} />
               <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 600, fill: "#94a3b8" }} tickFormatter={(value) => `${currency} ${value / 1000}k`} />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: "#fff",
-                  border: "none",
-                  borderRadius: "12px",
-                  boxShadow: "0 10px 15px -3px rgb(0 0 0 / 0.1)",
-                }}
-                itemStyle={{ color: "#818cf8" }}
+                contentStyle={tooltipStyle}
+                itemStyle={{ color: primaryColor }}
                 formatter={(value: any) => [`${currency} ${value.toLocaleString()}`, "Revenue"]}
               />
-              <Area type='monotone' dataKey='sales' stroke='#6366f1' strokeWidth={3} fillOpacity={1} fill='url(#colorSales)' />
+              <Area type='monotone' dataKey='sales' stroke={primaryColor} strokeWidth={3} fillOpacity={1} fill='url(#colorSales)' />
             </AreaChart>
           </ResponsiveContainer>
         </CardContent>
@@ -62,12 +65,12 @@ export const AnalyticsCharts: React.FC<AnalyticsChartsProps> = ({ salesData, cat
         <CardContent className='p-0 h-[300px]'>
           <ResponsiveContainer width='100%' height='100%'>
             <BarChart data={categoryData} margin={{ top: 20, right: 30, left: 10, bottom: 20 }}>
-              <CartesianGrid strokeDasharray='3 3' vertical={false} stroke='#e2e8f0' opacity={0.5} />
+              <CartesianGrid strokeDasharray='3 3' vertical={false} stroke={gridStroke} opacity={0.6} />
               <XAxis dataKey='name' axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 600, fill: "#94a3b8" }} dy={10} />
               <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fontWeight: 600, fill: "#94a3b8" }} tickFormatter={(value) => `${currency} ${value}`} />
               <Tooltip
-                cursor={{ fill: "rgba(99, 102, 241, 0.05)" }}
-                contentStyle={{ backgroundColor: "#1e293b", border: "none", borderRadius: "12px", color: "#fff", fontSize: "11px", fontWeight: "bold" }}
+                cursor={{ fill: isDarkMode ? "rgba(148, 163, 184, 0.08)" : "rgba(37, 99, 235, 0.06)" }}
+                contentStyle={{ ...tooltipStyle, fontSize: "11px", fontWeight: "bold" }}
                 formatter={(value: any) => [`${currency} ${value.toLocaleString()}`, "Sales"]}
               />
               <Bar dataKey='value' radius={[6, 6, 0, 0]} barSize={35}>

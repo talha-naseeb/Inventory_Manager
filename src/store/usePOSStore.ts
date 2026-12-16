@@ -1,22 +1,39 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import type { Product, OrderItem, ExchangeDraft, ExchangeTotals, ExchangeBalanceOutcome } from "../types";
+import type { Product, OrderItem, OrderPayment, HeldCart, ExchangeDraft, ExchangeTotals, ExchangeBalanceOutcome } from "../types";
+import { dbService } from "../services/database";
 
-interface CartItem extends OrderItem {
-  id: string; // unique cart item id (e.g., productId-priceType)
+export interface CartItem extends OrderItem {
+  id: string; // unique cart item id (e.g., productId-priceType or custom-<uuid>)
   unit?: string;
+  image?: string;
   wholesalePrice: number;
+  discountAmount?: number;
+  taxExempt?: boolean;
+  isCustom?: boolean;
 }
 
 interface POSState {
   products: Product[];
   cart: CartItem[];
-  fetchProducts: (query?: string, category?: string) => Promise<void>;
+  heldCarts: HeldCart[];
+  fetchProducts: (query?: string, category?: string, brand?: string) => Promise<void>;
+  allCategories: string[];
+  allBrands: string[];
+  fetchFilterChips: () => Promise<void>;
+  fetchTaxConfig: () => Promise<void>;
+  defaultTaxRate: number;
   addItem: (product: Product, isWholesale?: boolean) => void;
+  addCustomItem: (name: string, price: number, quantity?: number) => void;
   removeItem: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
   updateItemPrice: (id: string, newPrice: number) => void;
+  updateItemDiscount: (id: string, discountAmount: number) => void;
+  toggleItemTaxExempt: (id: string) => void;
   reorderCart: (newCart: CartItem[]) => void;
+  holdCurrentCart: (note?: string) => void;
+  resumeHeldCart: (id: string) => void;
+  deleteHeldCart: (id: string) => void;
   clearCart: () => void;
   subtotal: number;
   tax: number;
@@ -38,41 +55,82 @@ interface POSState {
   startExchangeDraft: (draft: ExchangeDraft) => void;
   cancelExchangeDraft: () => void;
   getExchangeTotals: () => ExchangeTotals;
-  completeOrder: (paymentMethod: string, staffId: string | null, exchangeOptions?: { balanceOutcome?: ExchangeBalanceOutcome }) => Promise<string>;
+  completeOrder: (
+    paymentMethod: string,
+    options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[] },
+  ) => Promise<string>;
 }
 
-import { dbService } from "../services/database";
-
-const TAX_RATE = 0.08; // 8%
+const lineTotal = (price: number, quantity: number, discountAmount = 0) =>
+  Math.max(0, Math.round((price * quantity - Math.max(0, discountAmount)) * 100) / 100);
 
 export const usePOSStore = create<POSState>()(
   persist(
     (set, get) => {
-      const calculateTotals = (cart: CartItem[], isTaxEnabled: boolean, discountValue: number, discountType: "fixed" | "percent", storeCredit: number) => {
-        const subtotal = cart.reduce((sum, item) => sum + item.total, 0);
+      const calculateTotals = (
+        cart: CartItem[],
+        isTaxEnabled: boolean,
+        defaultTaxRate: number,
+        discountValue: number,
+        discountType: "fixed" | "percent",
+        storeCredit: number,
+      ) => {
+        const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        const itemDiscounts = cart.reduce((sum, item) => sum + Math.min(item.price * item.quantity, Math.max(0, item.discountAmount || 0)), 0);
+        const netAfterItemDiscounts = Math.max(0, subtotal - itemDiscounts);
 
-        let discount = 0;
-        if (discountType === "percent") {
-          discount = subtotal * (Math.max(0, discountValue) / 100);
-        } else {
-          discount = Math.max(0, discountValue);
+        const cartDiscount =
+          discountType === "percent"
+            ? netAfterItemDiscounts * (Math.min(100, Math.max(0, discountValue)) / 100)
+            : Math.min(netAfterItemDiscounts, Math.max(0, discountValue));
+
+        const discount = itemDiscounts + cartDiscount;
+        const subtotalAfterDiscount = Math.max(0, subtotal - discount);
+
+        let tax = 0;
+        if (isTaxEnabled && defaultTaxRate > 0 && netAfterItemDiscounts > 0) {
+          for (const item of cart) {
+            if (item.taxExempt) continue;
+            const gross = item.price * item.quantity;
+            const itemDisc = Math.min(gross, Math.max(0, item.discountAmount || 0));
+            const lineNet = Math.max(0, gross - itemDisc);
+            const cartShare = cartDiscount * (lineNet / netAfterItemDiscounts);
+            const taxable = Math.max(0, lineNet - cartShare);
+            tax += taxable * (defaultTaxRate / 100);
+          }
+          tax = Math.round(tax * 100) / 100;
         }
 
-        const subtotalAfterDiscount = Math.max(0, subtotal - discount);
-        const tax = isTaxEnabled ? subtotalAfterDiscount * TAX_RATE : 0;
-        const total = Math.max(0, subtotalAfterDiscount + tax - storeCredit);
+        const total = Math.max(0, Math.round((subtotalAfterDiscount + tax - storeCredit) * 100) / 100);
+        return {
+          subtotal: Math.round(subtotal * 100) / 100,
+          tax,
+          discount: Math.round(discount * 100) / 100,
+          total,
+        };
+      };
 
-        return { subtotal, tax, discount, total };
+      const recompute = (overrides?: Partial<Pick<POSState, "cart" | "isTaxEnabled" | "defaultTaxRate" | "discountValue" | "discountType" | "storeCredit">>) => {
+        const s = get();
+        const cart = overrides?.cart ?? s.cart;
+        const isTaxEnabled = overrides?.isTaxEnabled ?? s.isTaxEnabled;
+        const defaultTaxRate = overrides?.defaultTaxRate ?? s.defaultTaxRate;
+        const discountValue = overrides?.discountValue ?? s.discountValue;
+        const discountType = overrides?.discountType ?? s.discountType;
+        const storeCredit = overrides?.storeCredit ?? s.storeCredit;
+        return calculateTotals(cart, isTaxEnabled, defaultTaxRate, discountValue, discountType, storeCredit);
       };
 
       return {
         products: [],
         cart: [],
+        heldCarts: [],
         subtotal: 0,
         tax: 0,
         discount: 0,
         total: 0,
         isTaxEnabled: false,
+        defaultTaxRate: 0,
         discountType: "fixed",
         discountValue: 0,
         customerName: "Cash Customer",
@@ -80,10 +138,39 @@ export const usePOSStore = create<POSState>()(
         storeCredit: 0,
         returnExchangeData: null,
         exchangeDraft: null,
+        allCategories: [],
+        allBrands: [],
 
-        fetchProducts: async (search = "", category = "All") => {
+        fetchTaxConfig: async () => {
           try {
-            const res = await dbService.searchProducts(search, category);
+            const cfg = await dbService.getTaxConfig();
+            const isTaxEnabled = Boolean(cfg?.taxEnabled);
+            const defaultTaxRate = Number(cfg?.defaultTaxRate || 0);
+            set({
+              isTaxEnabled,
+              defaultTaxRate,
+              ...recompute({ isTaxEnabled, defaultTaxRate }),
+            });
+          } catch {
+            // Non-fatal: keep existing local tax state.
+          }
+        },
+
+        fetchFilterChips: async () => {
+          try {
+            const res = await dbService.getFilterChips();
+            set({
+              allCategories: Array.isArray(res?.categories) ? res.categories : [],
+              allBrands: Array.isArray(res?.brands) ? res.brands : [],
+            });
+          } catch {
+            // Non-fatal: chips fall back to per-product derivation in POS.
+          }
+        },
+
+        fetchProducts: async (search = "", category = "All", brand = "All") => {
+          try {
+            const res = await dbService.searchProducts(search, category, brand);
 
             set({
               products: res.map((p: any) => ({
@@ -95,6 +182,7 @@ export const usePOSStore = create<POSState>()(
                 costPrice: p.cost_price,
                 stock: p.stock,
                 brand: p.brand,
+                category: p.category,
                 image: p.image,
                 description: p.description,
                 unit: p.unit || "item",
@@ -111,33 +199,30 @@ export const usePOSStore = create<POSState>()(
         setCustomerId: (id: string | null, name: string) => set({ customerId: id, customerName: name }),
 
         setStoreCredit: (amount: number, returnedItems?: OrderItem[]) => {
-          const { cart, isTaxEnabled, discountValue, discountType } = get();
           set({
             storeCredit: amount,
             returnExchangeData: returnedItems || null,
-            ...calculateTotals(cart, isTaxEnabled, discountValue, discountType, amount),
+            ...recompute({ storeCredit: amount }),
           });
         },
 
         startExchangeDraft: (draft) => {
-          const { cart, isTaxEnabled, discountValue, discountType } = get();
           set({
             exchangeDraft: draft,
             storeCredit: draft.returnCredit,
             returnExchangeData: draft.returnedItems,
             customerId: draft.customerId || null,
             customerName: draft.customerName || "Cash Customer",
-            ...calculateTotals(cart, isTaxEnabled, discountValue, discountType, draft.returnCredit),
+            ...recompute({ storeCredit: draft.returnCredit }),
           });
         },
 
         cancelExchangeDraft: () => {
-          const { cart, isTaxEnabled, discountValue, discountType } = get();
           set({
             exchangeDraft: null,
             storeCredit: 0,
             returnExchangeData: null,
-            ...calculateTotals(cart, isTaxEnabled, discountValue, discountType, 0),
+            ...recompute({ storeCredit: 0 }),
           });
         },
 
@@ -153,24 +238,24 @@ export const usePOSStore = create<POSState>()(
           };
         },
 
-        completeOrder: async (paymentMethod: string, staffId: string | null, exchangeOptions?: { balanceOutcome?: ExchangeBalanceOutcome }) => {
-          const { cart, subtotal, discount, tax, total, customerName, customerId, storeCredit, returnExchangeData, exchangeDraft } = get();
+        completeOrder: async (paymentMethod: string, options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[] }) => {
+          const { cart, customerName, customerId, storeCredit, exchangeDraft, discountType, discountValue, isTaxEnabled } = get();
           const orderId = crypto.randomUUID();
 
           if (exchangeDraft) {
             const totals = get().getExchangeTotals();
             const result = await dbService.finalizeExchange({
+              requestId: crypto.randomUUID(),
+              returnId: crypto.randomUUID(),
               replacementOrderId: orderId,
               originalOrderId: exchangeDraft.originalOrderId,
-              customerId,
-              customerName,
               returnedItems: exchangeDraft.returnedItems,
-              returnCredit: exchangeDraft.returnCredit,
               replacementItems: cart,
               paymentMethod,
-              staffId,
-              balanceOutcome: exchangeOptions?.balanceOutcome || (totals.amountDue > 0 ? "extra_paid" : "none"),
-              storeCreditUsed: Math.min(totals.returnCredit, totals.newItemsTotal),
+              balanceOutcome: options?.balanceOutcome || (totals.amountDue > 0 ? "extra_paid" : "none"),
+              discountType,
+              discountValue,
+              taxEnabled: isTaxEnabled,
             });
             if (!result?.success) throw new Error(result?.error || "Exchange finalization failed");
             get().clearCart();
@@ -178,24 +263,22 @@ export const usePOSStore = create<POSState>()(
             return orderId;
           }
 
-          const orderData = {
-            id: orderId,
-            customer_id: customerId,
-            customer_name: customerName,
-            subtotal,
-            discount,
-            tax,
-            total,
-            payment_method: paymentMethod,
-            store_credit_used: storeCredit,
-            returned_items_json: returnExchangeData ? JSON.stringify(returnExchangeData) : null,
-            staff_id: staffId,
+          const orderData: Record<string, unknown> = {
+            requestId: crypto.randomUUID(),
+            orderId,
+            customerId,
+            customerName,
+            paymentMethod,
+            discountType,
+            discountValue,
+            taxEnabled: isTaxEnabled,
+            storeCreditUsed: storeCredit,
             items: cart,
+            ...(options?.payments && options.payments.length > 0 ? { payments: options.payments } : {}),
           };
 
           await dbService.createOrder(orderData);
-          
-          // Clear cart after successful order
+
           get().clearCart();
           set({ storeCredit: 0, returnExchangeData: null });
 
@@ -203,55 +286,78 @@ export const usePOSStore = create<POSState>()(
         },
 
         setTaxEnabled: (enabled: boolean) => {
-          const { cart, discountValue, discountType, storeCredit } = get();
-          set({ isTaxEnabled: enabled, ...calculateTotals(cart, enabled, discountValue, discountType, storeCredit) });
+          set({ isTaxEnabled: enabled, ...recompute({ isTaxEnabled: enabled }) });
         },
 
         setDiscount: (value: number, type: "fixed" | "percent") => {
-          const { cart, isTaxEnabled, storeCredit } = get();
           const clampedValue = Math.max(0, value);
-          set({ discountValue: clampedValue, discountType: type, ...calculateTotals(cart, isTaxEnabled, clampedValue, type, storeCredit) });
+          set({ discountValue: clampedValue, discountType: type, ...recompute({ discountValue: clampedValue, discountType: type }) });
         },
 
         addItem: (product: Product, isWholesale = false) => {
-          const { cart, isTaxEnabled, discountValue, discountType, storeCredit } = get();
+          const { cart } = get();
           const priceToUse = isWholesale ? product.wholesalePrice : product.price;
           const priceType: "retail" | "wholesale" = isWholesale ? "wholesale" : "retail";
           const itemId = `${product.id}-${priceType}`;
 
           const existingItem = cart.find((item) => item.id === itemId);
-
-          // Default quantity is 1 OR meters_per_unit if it's > 1 (e.g. 4m for fabric)
           const defaultQty = product.meters_per_unit && product.meters_per_unit > 1 ? product.meters_per_unit : 1;
 
-          let newCart;
+          let newCart: CartItem[];
           if (existingItem) {
             const nextQty = existingItem.quantity + defaultQty;
-            newCart = cart.map((item) => (item.id === itemId ? { ...item, quantity: nextQty, total: nextQty * item.price } : item));
+            newCart = cart.map((item) =>
+              item.id === itemId ? { ...item, quantity: nextQty, total: lineTotal(item.price, nextQty, item.discountAmount) } : item,
+            );
           } else {
             newCart = [
               ...cart,
               {
                 id: itemId,
                 productId: product.id,
+                isCustom: false,
                 name: product.name,
                 quantity: defaultQty,
                 price: priceToUse,
-                total: priceToUse * defaultQty,
+                discountAmount: 0,
+                taxExempt: false,
+                total: lineTotal(priceToUse, defaultQty, 0),
                 priceType,
                 unit: product.unit || "item",
+                image: product.image,
                 wholesalePrice: product.wholesalePrice,
               },
             ];
           }
 
-          set({ cart: newCart, ...calculateTotals(newCart, isTaxEnabled, discountValue, discountType, storeCredit) });
+          set({ cart: newCart, ...recompute({ cart: newCart }) });
+        },
+
+        addCustomItem: (name: string, price: number, quantity = 1) => {
+          const trimmed = name.trim();
+          if (!trimmed || !Number.isFinite(price) || price < 0 || !Number.isFinite(quantity) || quantity <= 0) return;
+          const { cart } = get();
+          const newItem: CartItem = {
+            id: `custom-${crypto.randomUUID()}`,
+            productId: null,
+            isCustom: true,
+            name: trimmed,
+            price,
+            quantity,
+            discountAmount: 0,
+            taxExempt: false,
+            total: lineTotal(price, quantity, 0),
+            priceType: "retail",
+            unit: "item",
+            wholesalePrice: 0,
+          };
+          const newCart = [...cart, newItem];
+          set({ cart: newCart, ...recompute({ cart: newCart }) });
         },
 
         removeItem: (id: string) => {
-          const { cart, isTaxEnabled, discountValue, discountType, storeCredit } = get();
-          const newCart = cart.filter((item) => item.id !== id);
-          set({ cart: newCart, ...calculateTotals(newCart, isTaxEnabled, discountValue, discountType, storeCredit) });
+          const newCart = get().cart.filter((item) => item.id !== id);
+          set({ cart: newCart, ...recompute({ cart: newCart }) });
         },
 
         updateQuantity: (id: string, quantity: number) => {
@@ -259,28 +365,123 @@ export const usePOSStore = create<POSState>()(
             get().removeItem(id);
             return;
           }
-
-          const { cart, isTaxEnabled, discountValue, discountType, storeCredit } = get();
-          const newCart = cart.map((item) => (item.id === id ? { ...item, quantity, total: quantity * item.price } : item));
-          set({ cart: newCart, ...calculateTotals(newCart, isTaxEnabled, discountValue, discountType, storeCredit) });
+          const newCart = get().cart.map((item) =>
+            item.id === id ? { ...item, quantity, total: lineTotal(item.price, quantity, item.discountAmount) } : item,
+          );
+          set({ cart: newCart, ...recompute({ cart: newCart }) });
         },
 
         updateItemPrice: (id: string, newPrice: number) => {
-          const { cart, isTaxEnabled, discountValue, discountType, storeCredit } = get();
-          const updatedCart = cart.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  price: newPrice,
-                  total: newPrice * item.quantity,
-                }
-              : item,
+          const safePrice = Math.max(0, newPrice);
+          const updatedCart = get().cart.map((item) =>
+            item.id === id ? { ...item, price: safePrice, total: lineTotal(safePrice, item.quantity, item.discountAmount) } : item,
           );
-          set({ cart: updatedCart, ...calculateTotals(updatedCart, isTaxEnabled, discountValue, discountType, storeCredit) });
+          set({ cart: updatedCart, ...recompute({ cart: updatedCart }) });
+        },
+
+        updateItemDiscount: (id: string, discountAmount: number) => {
+          const updatedCart = get().cart.map((item) => {
+            if (item.id !== id) return item;
+            const clamped = Math.min(item.price * item.quantity, Math.max(0, discountAmount));
+            return { ...item, discountAmount: clamped, total: lineTotal(item.price, item.quantity, clamped) };
+          });
+          set({ cart: updatedCart, ...recompute({ cart: updatedCart }) });
+        },
+
+        toggleItemTaxExempt: (id: string) => {
+          const updatedCart = get().cart.map((item) =>
+            item.id === id ? { ...item, taxExempt: !item.taxExempt } : item,
+          );
+          set({ cart: updatedCart, ...recompute({ cart: updatedCart }) });
         },
 
         reorderCart: (newCart: CartItem[]) => {
           set({ cart: newCart });
+        },
+
+        holdCurrentCart: (note = "") => {
+          const { cart, heldCarts, customerId, customerName, discountType, discountValue, isTaxEnabled, total } = get();
+          if (cart.length === 0) return;
+          const entry: HeldCart = {
+            id: crypto.randomUUID(),
+            note: note.trim() || customerName || `Cart #${heldCarts.length + 1}`,
+            createdAt: new Date().toISOString(),
+            customerId,
+            customerName,
+            discountType,
+            discountValue,
+            isTaxEnabled,
+            items: cart.map((item) => ({ ...item })),
+            total,
+          };
+          set({
+            heldCarts: [entry, ...heldCarts],
+            cart: [],
+            subtotal: 0,
+            tax: 0,
+            discount: 0,
+            discountValue: 0,
+            discountType: "fixed",
+            total: 0,
+            customerId: null,
+            customerName: "Cash Customer",
+            storeCredit: 0,
+            returnExchangeData: null,
+            exchangeDraft: null,
+          });
+        },
+
+        resumeHeldCart: (id: string) => {
+          const { heldCarts, cart } = get();
+          const target = heldCarts.find((h) => h.id === id);
+          if (!target) return;
+          // Auto-park current active cart so resuming never discards live items
+          let remainingHeld = heldCarts.filter((h) => h.id !== id);
+          if (cart.length > 0) {
+            const { customerId, customerName, discountType, discountValue, isTaxEnabled, total } = get();
+            remainingHeld = [
+              {
+                id: crypto.randomUUID(),
+                note: customerName || "Auto-held cart",
+                createdAt: new Date().toISOString(),
+                customerId,
+                customerName,
+                discountType,
+                discountValue,
+                isTaxEnabled,
+                items: cart.map((item) => ({ ...item })),
+                total,
+              },
+              ...remainingHeld,
+            ];
+          }
+          const restoredCart: CartItem[] = target.items.map((item) => ({
+            ...item,
+            wholesalePrice: item.wholesalePrice ?? 0,
+          }));
+          set({
+            heldCarts: remainingHeld,
+            cart: restoredCart,
+            customerId: target.customerId,
+            customerName: target.customerName,
+            discountType: target.discountType,
+            discountValue: target.discountValue,
+            isTaxEnabled: target.isTaxEnabled,
+            storeCredit: 0,
+            returnExchangeData: null,
+            exchangeDraft: null,
+            ...recompute({
+              cart: restoredCart,
+              discountType: target.discountType,
+              discountValue: target.discountValue,
+              isTaxEnabled: target.isTaxEnabled,
+              storeCredit: 0,
+            }),
+          });
+        },
+
+        deleteHeldCart: (id: string) => {
+          set({ heldCarts: get().heldCarts.filter((h) => h.id !== id) });
         },
 
         clearCart: () =>
@@ -289,26 +490,37 @@ export const usePOSStore = create<POSState>()(
             subtotal: 0,
             tax: 0,
             discount: 0,
-            total: 0,
             discountValue: 0,
-            customerName: "Cash Customer",
+            discountType: "fixed",
+            total: 0,
             customerId: null,
+            customerName: "Cash Customer",
+            storeCredit: 0,
+            returnExchangeData: null,
+            exchangeDraft: null,
           }),
       };
     },
     {
-      name: "pos-storage",
+      name: "pos-cart-storage",
       storage: createJSONStorage(() => localStorage),
-      partialize: (state) => ({ 
+      partialize: (state) => ({
         cart: state.cart,
-        customerName: state.customerName,
-        customerId: state.customerId,
+        heldCarts: state.heldCarts,
+        subtotal: state.subtotal,
+        tax: state.tax,
+        discount: state.discount,
+        total: state.total,
         isTaxEnabled: state.isTaxEnabled,
+        defaultTaxRate: state.defaultTaxRate,
         discountType: state.discountType,
         discountValue: state.discountValue,
+        customerName: state.customerName,
+        customerId: state.customerId,
         storeCredit: state.storeCredit,
+        returnExchangeData: state.returnExchangeData,
         exchangeDraft: state.exchangeDraft,
       }),
-    }
-  )
+    },
+  ),
 );

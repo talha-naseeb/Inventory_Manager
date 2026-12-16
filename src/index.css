@@ -43,6 +43,138 @@ body {
   min-height: 100vh;
 }
 
+/* ── Smooth light/dark theme transitions ───────────────────────────
+   ThemeProvider adds `theme-animating` to <html> for ~500ms around every
+   theme switch. While present, all color-related property changes
+   cross-fade instead of snapping — this covers every `dark:` variant and
+   every isDarkMode ternary, even on elements without their own
+   `transition-colors` class. Removed automatically afterwards so normal
+   transitions/animations are unaffected. */
+html.theme-animating *,
+html.theme-animating *::before,
+html.theme-animating *::after {
+  transition-property: background-color, border-color, color, fill, stroke, box-shadow, outline-color !important;
+  transition-duration: 0.45s !important;
+  transition-timing-function: ease !important;
+  transition-delay: 0s !important;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+/* ── Light & Dark mode for react-date-range picker ── */
+.rdrDateRangePickerWrapper {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.rdrStaticRangeLabel,
+.rdrInputRange span,
+.rdrMonthName,
+.rdrWeekDay {
+  color: #334155 !important;
+}
+
+.rdrDayNumber span {
+  color: #0f172a !important;
+}
+
+.rdrDayPassive .rdrDayNumber span {
+  color: #94a3b8 !important;
+}
+
+.rdrDaySelected .rdrDayNumber span,
+.rdrStartEdge ~ .rdrDayNumber span,
+.rdrEndEdge ~ .rdrDayNumber span,
+.rdrInRange ~ .rdrDayNumber span {
+  color: #ffffff !important;
+}
+
+@media (max-width: 640px) {
+  .rdrDefinedRangesWrapper {
+    width: 100% !important;
+    border-right: none !important;
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .rdrStaticRanges {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dark .rdrCalendarWrapper,
+.dark .rdrDateRangePickerWrapper,
+.dark .rdrDefinedRangesWrapper,
+.dark .rdrStaticRange,
+.dark .rdrDateDisplayWrapper {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
+  border-color: #334155 !important;
+}
+
+.dark .rdrStaticRange {
+  border-bottom-color: #334155 !important;
+}
+
+.dark .rdrStaticRange:hover .rdrStaticRangeLabel,
+.dark .rdrStaticRange:focus .rdrStaticRangeLabel {
+  background-color: #334155 !important;
+  color: #ffffff !important;
+}
+
+.dark .rdrStaticRangeLabel,
+.dark .rdrInputRange span,
+.dark .rdrMonthName,
+.dark .rdrWeekDay {
+  color: #cbd5e1 !important;
+}
+
+.dark .rdrDateDisplayItem,
+.dark .rdrInputRangeInput,
+.dark .rdrNextPrevButton,
+.dark .rdrMonthAndYearPickers select {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+.dark .rdrDateDisplayItem input {
+  color: #f8fafc !important;
+}
+
+.dark .rdrMonthAndYearPickers select:hover,
+.dark .rdrNextPrevButton:hover {
+  background-color: #334155 !important;
+}
+
+.dark .rdrPprevButton i {
+  border-color: transparent #cbd5e1 transparent transparent !important;
+}
+
+.dark .rdrNextButton i {
+  border-color: transparent transparent transparent #cbd5e1 !important;
+}
+
+.dark .rdrDayNumber span {
+  color: #e2e8f0 !important;
+}
+
+.dark .rdrDayPassive .rdrDayNumber span {
+  color: #475569 !important;
+}
+
+.dark .rdrDayDisabled {
+  background-color: #0f172a !important;
+}
+
+.dark .rdrDayHovered .rdrDayNumber::after,
+.dark .rdrDayStartPreview,
+.dark .rdrDayInPreview,
+.dark .rdrDayEndPreview {
+  border-color: var(--primary-color) !important;
+}
+
 /* ── Receipt Print (80mm Thermal) ── */
 @media print {
   body * {
@@ -89,8 +221,27 @@ body {
     margin: 0;
   }
 
-  @page :report {
-    size: A4 portrait;
-    margin: 15mm;
-  }
+}
+
+/* Circular corner-sweep Dark / Light Mode View Transition */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html.theme-transition-reverse::view-transition-old(root) {
+  z-index: 9999;
+}
+
+html.theme-transition-reverse::view-transition-new(root) {
+  z-index: 1;
 }

@@ -1,7 +1,7 @@
 import React from "react";
 import { MapPin, Phone, Info, ShoppingBag, RotateCcw } from "lucide-react";
 import { format } from "date-fns";
-import type { OrderItem } from "../../types";
+import type { OrderItem, OrderPayment } from "../../types";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import QRCode from "react-qr-code";
@@ -11,9 +11,13 @@ interface ReceiptPreviewProps {
   items: OrderItem[];
   subtotal: number;
   discount: number;
+  tax?: number;
   total: number;
   customerName?: string;
   paymentMethod?: string;
+  payments?: OrderPayment[];
+  creditBalanceDue?: number;
+  changeDue?: number;
   orderNo?: string;
   date?: string;
   returnedItems?: OrderItem[];
@@ -29,9 +33,13 @@ export const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({
   items,
   subtotal,
   discount,
+  tax = 0,
   total,
   customerName,
   paymentMethod,
+  payments,
+  creditBalanceDue = 0,
+  changeDue = 0,
   orderNo: providedOrderNo,
   date: providedDate,
   returnedItems,
@@ -168,6 +176,14 @@ export const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({
             </span>
           </div>
         )}
+        {tax > 0 && (
+          <div className='flex justify-between items-center text-slate-500 font-bold uppercase text-[10px]'>
+            <span>Tax</span>
+            <span>
+              {businessDetails.currency} {tax.toFixed(2)}
+            </span>
+          </div>
+        )}
         {exchangeCredit !== undefined && exchangeCredit > 0 && (
           <div className='flex justify-between items-center text-amber-600 font-bold uppercase text-[10px]'>
             <span>Exchange Credit</span>
@@ -206,6 +222,34 @@ export const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({
             {businessDetails.currency} {total.toFixed(2)}
           </span>
         </div>
+        {payments && payments.length > 0 && (
+          <div className='pt-2 mt-2 border-t border-dashed border-slate-200 space-y-1'>
+            {payments.map((p, i) => (
+              <div key={p.id || i} className='flex justify-between items-center text-[10px] font-bold uppercase text-slate-600'>
+                <span>Paid ({p.method})</span>
+                <span>
+                  {businessDetails.currency} {Number(p.amount).toFixed(2)}
+                </span>
+              </div>
+            ))}
+            {changeDue > 0 && (
+              <div className='flex justify-between items-center text-[10px] font-bold uppercase text-emerald-700'>
+                <span>Change Due</span>
+                <span>
+                  {businessDetails.currency} {changeDue.toFixed(2)}
+                </span>
+              </div>
+            )}
+            {creditBalanceDue > 0 && (
+              <div className='flex justify-between items-center text-[10px] font-bold uppercase text-amber-700'>
+                <span>Balance Due (Credit)</span>
+                <span>
+                  {businessDetails.currency} {creditBalanceDue.toFixed(2)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Footer Message */}

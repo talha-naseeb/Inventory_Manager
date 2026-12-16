@@ -2,85 +2,144 @@ import type { Staff } from "./index";
 
 export {};
 
+type Result = { success: boolean; error?: string; [key: string]: unknown };
+type PermissionRules = {
+  discountMaxPercent: number | null;
+  discountMaxAmountMinor: number | null;
+  refundMaxAmountMinor: number | null;
+  canComp: boolean;
+  canVoid: boolean;
+  canOpenDrawer: boolean;
+  canEditPrice: boolean;
+  canViewCost: boolean;
+  canAdjustStock: boolean;
+};
+type PermissionSet = { id: string; storeId: string; name: string; rules: PermissionRules; isSystem: boolean };
+type DesktopSession = Staff & { storeId: string };
+type LoginResult =
+  | { success: true; session: DesktopSession }
+  | { success: false; error: { code: "INVALID_PIN" | "PIN_LOCKED"; message: string; retryAfterMs?: number; attemptsRemaining?: number } };
+
 declare global {
   interface ElectronAPI {
-    invoke: (channel: string, ...args: unknown[]) => Promise<any>;
+    auth: {
+      getBootstrapState: () => Promise<{ requiresOwnerEnrollment: boolean }>;
+      login: (payload: { pin: string }) => Promise<LoginResult>;
+      enrollOwner: (payload: { name: string; pin: string; confirmPin: string }) => Promise<DesktopSession>;
+      getSession: () => Promise<DesktopSession>;
+      logout: () => Promise<Result>;
+    };
     products: {
-      search: (args: { search: string; category: string; store_id: string }) => Promise<any[]>;
-      getBySku: (args: { sku: string; store_id: string }) => Promise<any>;
-      upsert: (args: { product: unknown; store_id: string }) => Promise<any>;
-      delete: (args: { id: string; store_id: string }) => Promise<any>;
+      search: (payload: { search: string; category: string; brand?: string }) => Promise<any[]>;
+      getBySku: (payload: { sku: string }) => Promise<any>;
+      getRolls: (payload: { productId: string }) => Promise<Array<{ id: string; roll_number: string; current_length: number; initial_length: number; unit: string }>>;
+      list: (payload: { search?: string; brandId?: string }) => Promise<any[]>;
+      upsert: (payload: { product: Record<string, unknown>; rolls: Array<Record<string, unknown>> }) => Promise<string>;
+      delete: (payload: { id: string }) => Promise<Result>;
+      bulkImport: (payload: { products: Array<Record<string, unknown>> }) => Promise<Result>;
+      getFilterChips: () => Promise<{ categories: string[]; brands: string[] }>;
     };
     customers: {
-      search: (args: { search: string; store_id: string }) => Promise<any[]>;
-      getOrders: (args: { customerId: string; store_id: string }) => Promise<any[]>;
-      create: (args: { customer: unknown; store_id: string }) => Promise<any>;
+      search: (payload: { search: string }) => Promise<any[]>;
+      getOrders: (payload: { customerId: string }) => Promise<any[]>;
+      create: (payload: { customer: Record<string, unknown> }) => Promise<string>;
+      update: (payload: { id: string; customer: Record<string, unknown> }) => Promise<Result>;
+      delete: (payload: { id: string }) => Promise<Result>;
     };
     brands: {
-      getAll: (storeId: string) => Promise<any[]>;
-      create: (args: { name: string; description?: string | null; store_id: string }) => Promise<any>;
-    };
-    staff: {
-      verifyPin: (args: unknown) => Promise<Staff | null>;
-      logAction: (args: unknown) => Promise<any>;
-      getAll: (storeId: string) => Promise<Staff[]>;
-      create: (args: { staff: Partial<Staff>; store_id: string }) => Promise<{ success: boolean; id?: string; error?: string }>;
-      update: (args: { id: string; staff: Partial<Staff>; store_id: string }) => Promise<{ success: boolean; error?: string }>;
-      delete: (args: { id: string; store_id: string }) => Promise<{ success: boolean; error?: string }>;
-    };
-    inventory: {
-      adjustStock: (args: { productId: string; adjustment: number; reason?: string; staffId?: string; store_id: string }) => Promise<{ success: boolean; newStock?: number; previousStock?: number; logId?: string; error?: string }>;
+      list: () => Promise<any[]>;
+      listWithCounts: () => Promise<any[]>;
+      create: (payload: { name: string; description?: string | null }) => Promise<string>;
+      update: (payload: { id: string; name: string; description?: string | null }) => Promise<Result>;
+      delete: (payload: { id: string }) => Promise<Result>;
     };
     orders: {
-      list: (args: unknown) => Promise<any[]>;
-      create: (orderData: unknown) => Promise<any>;
+      list: (payload: Record<string, unknown>) => Promise<any[]>;
+      getDetails: (payload: { orderId: string }) => Promise<any>;
+      getReturns: (payload: { orderId: string }) => Promise<any[]>;
+      create: (payload: Record<string, unknown>) => Promise<Result>;
     };
-    returns: {
-      create: (args: unknown) => Promise<{ success: boolean; id?: string; value?: number; inventoryLogs?: Array<Record<string, unknown>>; error?: string }>;
-    };
-    exchanges: {
-      finalize: (args: unknown) => Promise<{
-        success: boolean;
-        returnId?: string;
-        replacementOrderId?: string;
-        amountDue?: number;
-        remainingBalance?: number;
-        balanceOutcome?: string;
-        inventoryLogs?: Array<Record<string, unknown>>;
-        customerCreditLog?: Record<string, unknown> | null;
-        error?: string;
-      }>;
-    };
+    returns: { create: (payload: any) => Promise<Result> };
+    exchanges: { finalize: (payload: any) => Promise<Result> };
+    inventory: { adjustStock: (payload: { productId: string; adjustment: number; reason?: string }) => Promise<Result> };
     reports: {
-      getDashboardStats: (args: unknown) => Promise<any>;
-      getSalesTrend: (args: unknown) => Promise<any[]>;
+      getDashboardStats: (payload: { startDate?: string; endDate?: string }) => Promise<any>;
+      getSalesTrend: (payload: { startDate?: string; endDate?: string }) => Promise<any[]>;
+      getSalesByBrand: (payload: { startDate?: string; endDate?: string }) => Promise<any[]>;
+      getTopProducts: (payload: { limit: number; startDate?: string; endDate?: string }) => Promise<any[]>;
+      getSalesSummary: (payload: { startDate?: string; endDate?: string }) => Promise<any>;
+      getStaffSales: (payload: { startDate?: string; endDate?: string }) => Promise<any[]>;
     };
+    activity: { list: (payload: { limit: number; offset: number }) => Promise<any[]>; count: () => Promise<number> };
+    procurement: {
+      listSuppliers: () => Promise<any[]>;
+      upsertSupplier: (payload: Record<string, unknown>) => Promise<Result>;
+      listOrders: () => Promise<any[]>;
+      getItems: (payload: { purchaseOrderId: string }) => Promise<any[]>;
+      saveOrder: (payload: Record<string, unknown>) => Promise<Result>;
+      receiveOrder: (payload: { id: string }) => Promise<Result>;
+    };
+    staff: {
+      list: () => Promise<Staff[]>;
+      create: (payload: { name: string; pin: string; role: string }) => Promise<Result>;
+      update: (payload: { id: string; name: string; pin?: string; role: string; status: string; permissionSetId?: string | null }) => Promise<Result>;
+      delete: (payload: { id: string }) => Promise<Result>;
+    };
+    permissions: {
+      listSets: () => Promise<PermissionSet[]>;
+      updateSet: (payload: { id: string; rules: PermissionRules }) => Promise<Result>;
+    };
+    files: { selectProductImage: () => Promise<string | null> };
     database: {
-      clearData: (args: { type: "inventory" | "sales" | "customers" | "full"; store_id: string; staff_id?: string }) => Promise<{ success: boolean; error?: string }>;
+      clear: (payload: { type: "inventory" | "sales" | "customers" | "full" }) => Promise<Result>;
+      backup: (payload?: { password: string }) => Promise<Result>;
+      restore: (payload?: { password: string }) => Promise<Result>;
     };
     settings: {
-      getBusinessProfile: () => Promise<{ businessType: string; customStockUnit: string }>;
-      setBusinessProfile: (args: { businessType: string; customStockUnit: string }) => Promise<{ success: boolean; error?: string }>;
+      getBusinessProfile: () => Promise<{ businessType: string; customStockUnit: string; businessMode?: string | null; customCapabilities?: string[] }>;
+      setBusinessProfile: (payload: { businessType: string; customStockUnit: string; businessMode: string; customCapabilities: string[] }) => Promise<Result>;
+      getTaxConfig: () => Promise<{ taxEnabled: boolean; defaultTaxRate: number }>;
+      setTaxConfig: (payload: { taxEnabled: boolean; defaultTaxRate: number }) => Promise<Result>;
+    };
+    shifts: {
+      getActive: () => Promise<any | null>;
+      open: (payload: { openingCash: number; notes?: string | null }) => Promise<any>;
+      addDrawerEvent: (payload: { shiftId: string; type: "cash_in" | "paid_out"; amount: number; reason?: string | null; overridePin?: string }) => Promise<any>;
+      getSummary: (payload: { shiftId: string }) => Promise<any>;
+      close: (payload: { shiftId: string; countedCash: number; notes?: string | null }) => Promise<any>;
+      list: (payload?: { startDate?: string; endDate?: string; limit?: number }) => Promise<any[]>;
     };
     sync: {
       getStatus: () => Promise<any>;
       trigger: () => Promise<any>;
-      setSettings: (settings: unknown) => Promise<any>;
-      getSettings: () => Promise<{ url: string; isConfigured: boolean; pendingCount: number }>;
-      saveSettings: (settings: { url: string; key: string }) => Promise<{ success: boolean; error?: string }>;
-      onStatusChanged: (callback: (status: any) => void) => void;
+      getSettings: () => Promise<any>;
+      saveSettings: (payload: { url: string; key: string }) => Promise<Result>;
+      testConnection: () => Promise<Result>;
+      onStatusChanged: (callback: (status: any) => void) => () => void;
+      onConflictDetected: (callback: (conflict: any) => void) => () => void;
+      getConflicts: () => Promise<any>;
+      resolveConflict: (payload: { syncItemId: string; resolution: string; resolvedData: any }) => Promise<any>;
+      autoResolveAllConflicts: () => Promise<any>;
     };
-    system: {
-      getInfo: () => Promise<any>;
-      openLogFile: () => Promise<any>;
+    cloud: {
+      signIn: (payload: { url?: string; key?: string; email: string; password: string; storeId?: string }) => Promise<{ success: boolean; storeId?: string; storeName?: string; userEmail?: string; error?: string }>;
+      signOut: () => Promise<Result>;
+      getSession: () => Promise<any>;
     };
-    license: {
-      getStatus: () => Promise<any>;
-      activate: (key: string) => Promise<any>;
+    system: { getInfo: () => Promise<any>; openLogFile: () => Promise<any> };
+    license: { getStatus: () => Promise<any>; activate: (key: string) => Promise<{ success: boolean; expiresAt?: string; error?: string }> };
+    scanner?: {
+      startPhone: () => Promise<{ active: boolean; ip: string; port: number; url: string }>;
+      stopPhone: () => Promise<{ active: boolean }>;
+      onPhoneScan: (callback: (scan: { sku: string; qty: number }) => void) => () => void;
+    };
+    updates: {
+      install: () => Promise<void>;
+      onAvailable: (callback: (info: { version: string }) => void) => () => void;
+      onProgress: (callback: (progress: { percent: number }) => void) => () => void;
+      onDownloaded: (callback: (info: { version: string }) => void) => () => void;
     };
   }
 
-  interface Window {
-    electronAPI: ElectronAPI;
-  }
+  interface Window { electronAPI: ElectronAPI }
 }
