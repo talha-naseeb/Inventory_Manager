@@ -2,6 +2,7 @@ const { app } = require("electron");
 const { db } = require("./db.cjs");
 const { log } = require("./logger.cjs");
 const { prepareSyncOperation } = require("./syncPayloads.cjs");
+const { adoptDefaultStoreData } = require("./storeMigrationService.cjs");
 const {
   DEFAULT_SUPABASE_PUBLISHABLE_KEY,
   DEFAULT_SUPABASE_URL,
@@ -114,6 +115,22 @@ class SyncManager {
     await db.run("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", [key, value]);
   }
 
+  async _adoptDefaultStoreIfNeeded() {
+    if (!this.isActivated()) return null;
+    try {
+      const result = await adoptDefaultStoreData(db, this.storeId);
+      if (result.migrated) {
+        log.info(
+          `SyncManager: Adopted ${result.totalAdopted} offline records into ${this.storeId} (${result.queuedCount} queued for cloud sync).`,
+        );
+      }
+      return result;
+    } catch (err) {
+      log.warn(`SyncManager: Default store migration skipped: ${err.message}`);
+      return null;
+    }
+  }
+
   async _persistActivatedSession({ settings, authSession, user, email, storeId, storeName }) {
     const activation = normalizeStoreActivation({
       storeId,
@@ -140,7 +157,9 @@ class SyncManager {
     await this.saveSetting("cloud_store_name", activation.storeName);
     await this.saveSetting("cloud_user_email", activation.userEmail);
     await this.saveSetting("cloud_auth_session", JSON.stringify(this.session));
+    const migration = await this._adoptDefaultStoreIfNeeded();
     await this.initSupabase();
+    this.notifyRenderer();
     this.processQueue().catch((err) => log.warn("SyncManager: Initial queue sync warning", err));
 
     return {
@@ -148,6 +167,7 @@ class SyncManager {
       storeId: activation.storeId,
       storeName: activation.storeName,
       userEmail: activation.userEmail,
+      migration,
     };
   }
 
@@ -463,6 +483,9 @@ class SyncManager {
       this.storeName = storeNameRow?.value || null;
       this.userEmail = userEmailRow?.value || null;
       this.session = sessionRow?.value ? JSON.parse(sessionRow.value) : null;
+      if (this.isActivated()) {
+        await this._adoptDefaultStoreIfNeeded();
+      }
       await this.initSupabase();
     } catch (err) {
       log.error("SyncManager: Failed to load settings", err);
@@ -471,7 +494,11 @@ class SyncManager {
 
   async getPendingCount() {
     try {
-      const result = await db.get("SELECT COUNT(*) as count FROM sync_queue WHERE status IN ('PENDING', 'FAILED')");
+      const targetStoreId = this.isActivated() ? this.storeId : "default";
+      const result = await db.get(
+        "SELECT COUNT(*) as count FROM sync_queue WHERE status IN ('PENDING', 'FAILED') AND store_id = ?",
+        [targetStoreId],
+      );
       return result ? result.count : 0;
     } catch {
       return 0;
@@ -498,22 +525,28 @@ class SyncManager {
     }
 
     this.isProcessing = true;
-    let synced = 0;
-    let failed = 0;
+    const seenIds = new Set();
 
     try {
-      const items = await db.all(`
-        SELECT * FROM sync_queue
-        WHERE status IN ('PENDING', 'FAILED')
-        AND retry_count < 10
-        AND store_id = ?
-        ORDER BY created_at ASC
-        LIMIT 50
-      `, [this.storeId]);
+      const maxBatches = 20;
+      for (let batch = 0; batch < maxBatches; batch++) {
+        const rows = await db.all(`
+          SELECT * FROM sync_queue
+          WHERE status IN ('PENDING', 'FAILED')
+          AND retry_count < 10
+          AND store_id = ?
+          ORDER BY created_at ASC
+          LIMIT 50
+        `, [this.storeId]);
 
-      if (items.length > 0) {
+        const items = rows.filter((row) => !seenIds.has(row.id));
+        if (items.length === 0) break;
+
+        let synced = 0;
+        let failed = 0;
         log.info(`SyncManager: Processing ${items.length} queued items...`);
         for (const item of items) {
+          seenIds.add(item.id);
           try {
             await this.syncItem(item);
             await db.run(
@@ -527,6 +560,7 @@ class SyncManager {
           }
         }
         log.info(`SyncManager: Done — ${synced} synced, ${failed} failed.`);
+        if (synced === 0) break;
       }
     } catch (err) {
       log.error("SyncManager: Fatal queue error:", err);

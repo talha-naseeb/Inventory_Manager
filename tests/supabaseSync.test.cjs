@@ -327,3 +327,160 @@ test("tenant isolation prevents Store A sessions from reading Store B products, 
 
   raw.close();
 });
+
+async function createMigratedTestDb() {
+  const Database = require("better-sqlite3");
+  const { runMigrations } = require("../electron/migrations.cjs");
+
+  const raw = new Database(":memory:");
+  raw.pragma("foreign_keys = ON");
+  const db = {
+    all: async (sql, params = []) => raw.prepare(sql).all(...params),
+    get: async (sql, params = []) => raw.prepare(sql).get(...params),
+    run: async (sql, params = []) => raw.prepare(sql).run(...params),
+    transaction: async (queries) => raw.transaction((ops) => ops.forEach((op) => raw.prepare(op.sql).run(...(op.params || []))))(queries),
+  };
+  await runMigrations(db);
+  return { raw, db };
+}
+
+test("adoptDefaultStoreData migrates offline default business rows once, preserves local staff/permissions, and re-queues live entities", async () => {
+  const { adoptDefaultStoreData } = require("../electron/storeMigrationService.cjs");
+  const { raw, db } = await createMigratedTestDb();
+
+  raw.prepare("INSERT INTO brands (id,store_id,name,description) VALUES (?,?,?,?)")
+    .run("brand-1", "default", "Khaadi", "Lawn");
+  raw.prepare("INSERT INTO products (id,store_id,name,sku,brand_id,price,wholesale_price,stock) VALUES (?,?,?,?,?,?,?,?)")
+    .run("prod-1", "default", "Suit 3PC", "KH-01", "brand-1", 3500, 3000, 12);
+  raw.prepare("INSERT INTO product_variants (id,store_id,product_id,size,color,sku,price,wholesale_price,stock) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run("var-1", "default", "prod-1", "M", "Blue", "KH-01-M", 3500, 3000, 5);
+  raw.prepare("INSERT INTO customers (id,store_id,name,phone) VALUES (?,?,?,?)")
+    .run("cust-1", "default", "Ayesha", "03001234567");
+  raw.prepare("INSERT INTO shifts (id,store_id,staff_id,opening_cash,opening_cash_minor,status) VALUES (?,?,?,?,?,?)")
+    .run("shift-1", "default", "admin-001", 1000, 100000, "open");
+  raw.prepare("INSERT INTO orders (id,store_id,customer_id,customer_name,subtotal,total,payment_method,status,staff_id,shift_id) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    .run("ord-1", "default", "cust-1", "Ayesha", 3500, 3500, "cash", "completed", "admin-001", "shift-1");
+  raw.prepare("INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run("oi-1", "default", "ord-1", "prod-1", "Suit 3PC", 3500, 1, 3500, "retail");
+  raw.prepare("INSERT INTO order_payments (id,store_id,order_id,method,amount,amount_minor) VALUES (?,?,?,?,?,?)")
+    .run("pay-1", "default", "ord-1", "cash", 3500, 350000);
+  raw.prepare("INSERT INTO returns (id,store_id,order_id,return_value,items_json,status) VALUES (?,?,?,?,?,?)")
+    .run("ret-1", "default", "ord-1", 3500, JSON.stringify([{ orderItemId: "oi-1", quantity: 1 }]), "completed");
+  raw.prepare("INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run("inv-1", "default", "prod-1", "STOCK_IN", 12, 0, 12, "Opening", "admin-001");
+  raw.prepare("INSERT INTO audit_logs (id,store_id,staff_id,action,entity_type,entity_id) VALUES (?,?,?,?,?,?)")
+    .run("aud-1", "default", "admin-001", "product:create", "product", "prod-1");
+  raw.prepare("INSERT INTO transaction_requests (id,store_id,request_id,operation,entity_id,result_json) VALUES (?,?,?,?,?,?)")
+    .run("tx-1", "default", "req-1", "sale", "ord-1", JSON.stringify({ success: true }));
+
+  // Stale queued product that no longer exists in products table must be pruned rather than migrated
+  raw.prepare("INSERT INTO sync_queue (id,store_id,action_type,entity_id,payload_json,status,conflict_status) VALUES (?,?,?,?,?,?,?)")
+    .run("stale-q-1", "default", "PRODUCT_UPSERT", "deleted-demo-prod", JSON.stringify({ id: "deleted-demo-prod", store_id: "default", name: "Ghost" }), "PENDING", "none");
+
+  const result = await adoptDefaultStoreData(db, "store-abc123");
+  assert.equal(result.migrated, true);
+  assert.equal(result.totalAdopted, 12);
+  assert.equal(result.queuedCount, 9);
+
+  for (const table of ["brands", "products", "product_variants", "customers", "shifts", "orders", "order_items", "order_payments", "returns", "inventory_logs", "audit_logs", "transaction_requests"]) {
+    const defCount = raw.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE store_id = 'default'`).get().cnt;
+    const storeCount = raw.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE store_id = 'store-abc123'`).get().cnt;
+    assert.equal(defCount, 0, `${table} must have no remaining default rows`);
+    assert.equal(storeCount, 1, `${table} must move row to store-abc123`);
+  }
+
+  // Staff and permission_sets stay default/local so PIN login continues cleanly
+  const defaultStaffCount = raw.prepare("SELECT COUNT(*) AS cnt FROM staff WHERE store_id = 'default'").get().cnt;
+  const defaultPermSetCount = raw.prepare("SELECT COUNT(*) AS cnt FROM permission_sets WHERE store_id = 'default'").get().cnt;
+  assert.ok(defaultStaffCount >= 1);
+  assert.ok(defaultPermSetCount >= 1);
+
+  assert.equal(raw.prepare("SELECT COUNT(*) AS cnt FROM sync_queue WHERE store_id = 'default'").get().cnt, 0);
+  const queued = raw.prepare("SELECT action_type, entity_id, payload_json FROM sync_queue WHERE store_id = 'store-abc123'").all();
+  assert.equal(queued.length, 9);
+  assert.ok(!queued.some((q) => q.entity_id === "deleted-demo-prod"));
+
+  const orderQueueRow = queued.find((q) => q.action_type === "ORDER_CREATE");
+  const orderPayload = JSON.parse(orderQueueRow.payload_json);
+  assert.equal(orderPayload.store_id, "store-abc123");
+  assert.equal(orderPayload.items.length, 1);
+  assert.equal(orderPayload.items[0].store_id, "store-abc123");
+
+  // Second run for same store is idempotent
+  const repeat = await adoptDefaultStoreData(db, "store-abc123");
+  assert.equal(repeat.migrated, false);
+
+  // Even if stray default rows exist later, a different cloud store cannot steal them after migration marker
+  raw.prepare("INSERT INTO brands (id,store_id,name) VALUES (?,?,?)").run("brand-stray", "default", "Stray");
+  const crossTenant = await adoptDefaultStoreData(db, "store-other");
+  assert.equal(crossTenant.migrated, false);
+  assert.equal(crossTenant.skippedReason, "already_migrated_to_other_store");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS cnt FROM brands WHERE store_id = 'store-other'").get().cnt, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS cnt FROM brands WHERE store_id = 'store-abc123'").get().cnt, 1);
+
+  raw.close();
+});
+
+test("prepareSyncOperation normalizes inventory adjustments, return items, variants, shifts, payments, and rolls", () => {
+  const invOp = prepareSyncOperation({
+    actionType: "INVENTORY_ADJUST",
+    entityId: "inv-1",
+    payload: { id: "inv-1", store_id: "store-a", product_id: "prod-1", quantity: -4, previous_stock: 10, current_stock: 6 },
+  });
+  assert.equal(invOp.payload.action_type, "STOCK_OUT");
+  assert.equal(invOp.payload.quantity, 4);
+
+  const retOp = prepareSyncOperation({
+    actionType: "ORDER_RETURN",
+    entityId: "ret-1",
+    payload: { id: "ret-1", store_id: "store-a", order_id: "ord-1", return_value: 200, items: [{ id: "oi-1", quantity: 1 }] },
+  });
+  assert.equal(retOp.table, "returns");
+  assert.equal(retOp.payload.items_json, JSON.stringify([{ id: "oi-1", quantity: 1 }]));
+
+  const varOp = prepareSyncOperation({
+    actionType: "PRODUCT_VARIANT_UPSERT",
+    entityId: "var-1",
+    payload: { id: "var-1", store_id: "store-a", product_id: "prod-1", size: "L", price: 500, stock: 3 },
+  });
+  assert.equal(varOp.table, "product_variants");
+  assert.equal(varOp.payload.size, "L");
+
+  const shiftOp = prepareSyncOperation({
+    actionType: "SHIFT_UPSERT",
+    entityId: "shift-1",
+    payload: { id: "shift-1", store_id: "store-a", staff_id: "admin-001", opening_cash: 1000, status: "open" },
+  });
+  assert.equal(shiftOp.table, "shifts");
+
+  const paymentOp = prepareSyncOperation({
+    actionType: "ORDER_PAYMENT_UPSERT",
+    entityId: "pay-1",
+    payload: { id: "pay-1", store_id: "store-a", order_id: "ord-1", method: "cash", amount: 500 },
+  });
+  assert.equal(paymentOp.table, "order_payments");
+
+  const rollOp = prepareSyncOperation({
+    actionType: "ROLL_UPSERT",
+    entityId: "roll-1",
+    payload: { id: "roll-1", store_id: "store-a", product_id: "prod-1", roll_number: "R-1", current_length: 25 },
+  });
+  assert.equal(rollOp.table, "rolls");
+});
+
+test("syncManager scopes pending queue count by active store", () => {
+  const syncManagerSource = fs.readFileSync(path.join(repoRoot, "electron/syncManager.cjs"), "utf8");
+  assert.match(syncManagerSource, /getPendingCount\(\)[\s\S]*WHERE status IN \('PENDING', 'FAILED'\) AND store_id = \?/);
+});
+
+test("sync schema alignment migration adds version to synced tables without anon grants", () => {
+  const migrationPath = path.join(repoRoot, "supabase/migrations/20261216000200_sync_schema_alignment.sql");
+  assert.ok(fs.existsSync(migrationPath), "Sync schema alignment migration must exist");
+  const sql = fs.readFileSync(migrationPath, "utf8");
+
+  for (const table of ["brands", "products", "product_variants", "customers", "shifts", "orders", "order_items", "order_payments", "returns", "rolls", "inventory_logs", "suppliers", "purchase_orders", "purchase_order_items"]) {
+    assert.match(sql, new RegExp(`alter table ${table} add column if not exists version integer`, "i"));
+  }
+  assert.doesNotMatch(sql, /to anon/i);
+  assert.doesNotMatch(sql, /x-store-id/i);
+});

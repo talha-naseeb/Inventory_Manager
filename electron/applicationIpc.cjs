@@ -711,7 +711,7 @@ function registerApplicationIpc({
     const product = await db.get("SELECT stock FROM products WHERE id=? AND store_id=?", [payload.productId, session.storeId]); if (!product) throw new Error("Product not found");
     const previousStock = Number(product.stock || 0); const newStock = Math.max(0, previousStock + payload.adjustment); const logId = crypto.randomUUID();
     await db.transaction([{ sql: "UPDATE products SET stock=? WHERE id=? AND store_id=?", params: [newStock, payload.productId, session.storeId] }, { sql: "INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)", params: [logId, session.storeId, payload.productId, payload.adjustment >= 0 ? "STOCK_IN" : "STOCK_OUT", Math.abs(payload.adjustment), previousStock, newStock, payload.reason, session.id] }]);
-    await queueOperation(db, session.storeId, "INVENTORY_ADJUST", logId, { id: logId, product_id: payload.productId, quantity: payload.adjustment, previous_stock: previousStock, current_stock: newStock, reason: payload.reason, staff_id: session.id }); return { success: true, previousStock, newStock, logId };
+    await queueOperation(db, session.storeId, "INVENTORY_ADJUST", logId, { id: logId, product_id: payload.productId, action_type: payload.adjustment >= 0 ? "STOCK_IN" : "STOCK_OUT", quantity: Math.abs(payload.adjustment), previous_stock: previousStock, current_stock: newStock, reason: payload.reason, staff_id: session.id }); return { success: true, previousStock, newStock, logId };
   });
 
   router.secure("reports:getDashboardStats", "reports:view", validateDateRange, async ({ payload, session }) => {

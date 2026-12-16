@@ -32,6 +32,7 @@ create table if not exists brands (
   name text not null,
   description text,
   logo text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -49,6 +50,7 @@ create table if not exists products (
   stock real default 0,
   unit text default 'item',
   meters_per_unit real default 1.0,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -63,6 +65,7 @@ create table if not exists product_variants (
   wholesale_price real not null default 0,
   cost_price real not null default 0,
   stock real not null default 0,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -74,6 +77,7 @@ create table if not exists customers (
   email text,
   address text,
   store_credit_balance real default 0,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -92,6 +96,7 @@ create table if not exists orders (
   staff_id text,
   original_order_id text,
   returned_items_json text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -106,6 +111,7 @@ create table if not exists order_items (
   total real not null,
   price_type text default 'retail',
   unit text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -120,6 +126,7 @@ create table if not exists returns (
   balance_outcome text default 'none',
   amount_due real default 0,
   remaining_balance real default 0,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -132,6 +139,7 @@ create table if not exists rolls (
   current_length real default 0,
   unit text default 'meter',
   status text default 'active',
+  version integer not null default 1,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
@@ -146,6 +154,7 @@ create table if not exists inventory_logs (
   current_stock real,
   reason text,
   staff_id text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -159,6 +168,7 @@ create table if not exists customer_credit_logs (
   amount real not null,
   balance_after real not null,
   note text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -169,6 +179,7 @@ create table if not exists order_payments (
   method text not null,
   amount real default 0,
   reference text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -184,6 +195,7 @@ create table if not exists shifts (
   variance real default 0,
   status text default 'open',
   notes text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -195,6 +207,7 @@ create table if not exists cash_drawer_events (
   type text not null,
   amount real default 0,
   reason text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -202,10 +215,12 @@ create table if not exists suppliers (
   id text primary key,
   store_id text default 'default',
   name text not null,
+  contact_person text,
   phone text,
   email text,
   address text,
   notes text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -214,11 +229,13 @@ create table if not exists purchase_orders (
   store_id text default 'default',
   supplier_id text,
   order_number text,
+  reference_number text,
   status text default 'draft',
   total_amount real default 0,
   notes text,
   ordered_at timestamptz,
   received_at timestamptz,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -227,11 +244,15 @@ create table if not exists purchase_order_items (
   store_id text default 'default',
   purchase_order_id text not null,
   product_id text,
+  name text,
   product_name text,
+  sku text,
   quantity real default 0,
+  cost_price real default 0,
   unit_cost real default 0,
   total_cost real default 0,
   received_quantity real default 0,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -243,6 +264,7 @@ create table if not exists audit_logs (
   entity_type text,
   entity_id text,
   details_json text,
+  version integer not null default 1,
   created_at timestamptz default now()
 );
 
@@ -505,7 +527,9 @@ export const CloudSyncSettings: React.FC = () => {
         setIsConfigured(true);
         setSupabaseKey("");
         await loadSettings();
-        showMsg("success", `Cloud sync enabled for ${result.storeName || result.storeId || "your store"}.`);
+        const migratedCount = result.migration?.migrated ? result.migration.totalAdopted : 0;
+        const migrationNote = migratedCount > 0 ? ` — migrated ${migratedCount} offline records for cloud sync` : "";
+        showMsg("success", `Cloud sync enabled for ${result.storeName || result.storeId || "your store"}${migrationNote}.`);
       } else {
         const rawErr = result?.error || "";
         const friendlyErr = /invalid login credentials/i.test(rawErr)
@@ -553,7 +577,9 @@ export const CloudSyncSettings: React.FC = () => {
           setIsConfigured(true);
           setSupabaseKey("");
           await loadSettings();
-          showMsg("success", `Account created & cloud sync enabled for ${result.storeName || "your store"}.`);
+          const migratedCount = result.migration?.migrated ? result.migration.totalAdopted : 0;
+          const migrationNote = migratedCount > 0 ? ` — migrated ${migratedCount} offline records for cloud sync` : "";
+          showMsg("success", `Account created & cloud sync enabled for ${result.storeName || "your store"}${migrationNote}.`);
         }
       } else {
         showMsg("error", result?.error || "Could not create cloud account.");
