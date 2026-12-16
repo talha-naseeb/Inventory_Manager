@@ -1,6 +1,18 @@
 export type OrderStatus = "completed" | "pending" | "refunded" | "cancelled" | "returned";
 export type PaymentMethod = "cash" | "card" | "bank" | "upi" | "credit" | "mixed" | "split";
 
+export interface ProductVariant {
+  id: string;
+  productId?: string;
+  size?: string | null;
+  color?: string | null;
+  sku?: string | null;
+  price: number;
+  wholesalePrice: number;
+  costPrice?: number;
+  stock: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -21,6 +33,7 @@ export interface Product {
   hsn_code?: string;
   tax_rate?: number;
   lowStockAlert?: number;
+  variantCount?: number;
 }
 
 export interface Brand {
@@ -44,6 +57,8 @@ export interface Customer {
 export interface OrderItem {
   id: string;
   productId?: string | null;
+  variantId?: string | null;
+  variantLabel?: string | null;
   isCustom?: boolean;
   name: string;
   price: number;

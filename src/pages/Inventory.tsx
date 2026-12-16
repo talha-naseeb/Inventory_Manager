@@ -13,6 +13,7 @@ import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { dbService } from "../services/database";
 import { usePermissions } from "../hooks/usePermissions";
 import { useBusinessProfile } from "../hooks/useBusinessProfile";
+import { useBusinessMode } from "../hooks/useBusinessMode";
 import { cn } from "../lib/utils";
 import type { Product } from "../types";
 
@@ -41,6 +42,10 @@ export const Inventory: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const { can } = usePermissions();
   const profile = useBusinessProfile();
+  const { hasCapability } = useBusinessMode();
+  const showBrands = hasCapability("brands");
+  const showBarcodeLabels = hasCapability("barcode_labels");
+  const showVariants = hasCapability("variants");
   const productPlural = profile.productNoun.plural;
   const productSingular = profile.productNoun.singular;
   const categoryPlural = profile.categoryNoun.endsWith("y") ? `${profile.categoryNoun.slice(0, -1)}ies` : `${profile.categoryNoun}s`;
@@ -76,6 +81,7 @@ export const Inventory: React.FC = () => {
           meters_per_unit: p.meters_per_unit,
           metersPerUnit: p.meters_per_unit ?? p.metersPerUnit,
           lowStockAlert: p.low_stock_alert ?? p.lowStockAlert,
+          variantCount: Number(p.variant_count || 0),
         })),
       );
     } catch (error) {
@@ -89,6 +95,12 @@ export const Inventory: React.FC = () => {
     fetchBrands();
     fetchInventory();
   }, [fetchBrands, fetchInventory]);
+
+  useEffect(() => {
+    if (!showBrands && selectedBrandId !== null) {
+      setSelectedBrandId(null);
+    }
+  }, [showBrands, selectedBrandId]);
 
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [pendingClearAll, setPendingClearAll] = useState(false);
@@ -192,7 +204,7 @@ export const Inventory: React.FC = () => {
             </p>
           </div>
           <div className='flex gap-2'>
-            {selectedProductIds.size > 0 && (
+            {showBarcodeLabels && selectedProductIds.size > 0 && (
               <Button variant='outline' onClick={() => setIsLabelPrinterOpen(true)} className='bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100 dark:bg-indigo-500/10 dark:text-indigo-400 dark:border-indigo-500/20'>
                 <Printer size={18} className='mr-2' />
                 Print {selectedProductIds.size} Labels
@@ -223,20 +235,22 @@ export const Inventory: React.FC = () => {
       {/* Main Content */}
       <div className='flex-1 flex overflow-hidden'>
         {/* Left Sidebar - Brands */}
-        <div className='w-64 shrink-0'>
-          <BrandSidebar
-            brands={brands}
-            selectedBrandId={selectedBrandId}
-            onSelectBrand={setSelectedBrandId}
-            onAddBrand={() => setIsBrandModalOpen(true)}
-            onBrandDeleted={() => {
-              fetchBrands();
-              fetchInventory();
-            }}
-            totalProducts={totalProducts}
-            categoryLabel={profile.categoryNoun}
-          />
-        </div>
+        {showBrands && (
+          <div className='w-64 shrink-0'>
+            <BrandSidebar
+              brands={brands}
+              selectedBrandId={selectedBrandId}
+              onSelectBrand={setSelectedBrandId}
+              onAddBrand={() => setIsBrandModalOpen(true)}
+              onBrandDeleted={() => {
+                fetchBrands();
+                fetchInventory();
+              }}
+              totalProducts={totalProducts}
+              categoryLabel={profile.categoryNoun}
+            />
+          </div>
+        )}
 
         {/* Right Panel - Products */}
         <div className='flex-1 flex flex-col overflow-hidden'>
@@ -382,6 +396,11 @@ export const Inventory: React.FC = () => {
                           <p className='text-lg font-bold text-primary'>PKR {product.price.toFixed(2)}</p>
                           <p className='text-xs text-slate-500'>Stock: {product.stock}</p>
                         </div>
+                        {showVariants && (product.variantCount || 0) > 0 && (
+                          <span className='px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'>
+                            {product.variantCount} variants
+                          </span>
+                        )}
                       </div>
 
                       {/* Actions */}
@@ -404,18 +423,20 @@ export const Inventory: React.FC = () => {
                             </Button>
                           </>
                         )}
-                        <Button
-                          variant='outline'
-                          size='sm'
-                          onClick={() => {
-                            setSelectedProductIds(new Set([product.id]));
-                            setIsLabelPrinterOpen(true);
-                          }}
-                          className='text-indigo-600 hover:bg-indigo-50'
-                          title="Print Label"
-                        >
-                          <Printer size={14} />
-                        </Button>
+                        {showBarcodeLabels && (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() => {
+                              setSelectedProductIds(new Set([product.id]));
+                              setIsLabelPrinterOpen(true);
+                            }}
+                            className='text-indigo-600 hover:bg-indigo-50'
+                            title="Print Label"
+                          >
+                            <Printer size={14} />
+                          </Button>
+                        )}
                         {can("delete_product") && (
                           <Button variant='outline' size='sm' onClick={() => handleDelete(product.id)} className='text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20' aria-label={`Delete ${product.name}`}>
                             <Trash2 size={14} />

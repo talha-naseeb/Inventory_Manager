@@ -132,6 +132,7 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
   }
 
   const requestedStock = new Map();
+  const requestedVariantStock = new Map();
   const lines = items.map((input, index) => {
     const isCustom = Boolean(input.isCustom || input.is_custom);
     const itemQuantity = quantity(input.quantity, `Quantity for item ${index + 1}`);
@@ -150,7 +151,7 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
       const lineSubtotalMinor = Math.round(priceMinor * itemQuantity);
       const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
       return {
-        id: crypto.randomUUID(), productId: null, isCustom: true, name, quantity: itemQuantity,
+        id: crypto.randomUUID(), productId: null, variantId: null, variantLabel: null, isCustom: true, name, quantity: itemQuantity,
         priceType: "retail", unit: "item", priceMinor, costMinor: 0,
         trackStock: false,
         lineSubtotalMinor,
@@ -166,29 +167,59 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
     if (!PRICE_TYPES.has(priceType)) throw new PosDomainError("INVALID_PRICE_TYPE", `Invalid price type for item ${index + 1}`);
     const product = db.prepare("SELECT id,name,stock,unit,price,wholesale_price,cost_price,price_minor,wholesale_price_minor,cost_price_minor,tax_rate,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     if (!product) throw new PosDomainError("PRODUCT_NOT_FOUND", `Product ${productId} was not found`);
-    requestedStock.set(productId, (requestedStock.get(productId) || 0) + itemQuantity);
-    const priceMinor = priceType === "wholesale"
+
+    const rawVariantId = input.variantId || input.variant_id || null;
+    let variant = null;
+    let variantLabel = null;
+    if (rawVariantId) {
+      const variantId = requiredId(rawVariantId, `items[${index}].variantId`);
+      variant = db.prepare("SELECT id,product_id,size,color,sku,price,wholesale_price,cost_price,price_minor,wholesale_price_minor,cost_price_minor,stock FROM product_variants WHERE id=? AND product_id=? AND store_id=?").get(variantId, productId, storeId);
+      if (!variant) throw new PosDomainError("VARIANT_NOT_FOUND", `Variant ${variantId} was not found for ${product.name}`);
+      variantLabel = [variant.size, variant.color].filter(Boolean).join(" / ") || variant.sku || "Variant";
+      requestedVariantStock.set(variant.id, (requestedVariantStock.get(variant.id) || 0) + itemQuantity);
+    } else {
+      requestedStock.set(productId, (requestedStock.get(productId) || 0) + itemQuantity);
+    }
+
+    const parentPriceMinor = priceType === "wholesale"
       ? authoritativeMinor(product, "wholesale_price_minor", "wholesale_price")
       : authoritativeMinor(product, "price_minor", "price");
-    const costMinor = authoritativeMinor(product, "cost_price_minor", "cost_price");
+    const variantPriceMinor = variant
+      ? (priceType === "wholesale"
+          ? authoritativeMinor(variant, "wholesale_price_minor", "wholesale_price")
+          : authoritativeMinor(variant, "price_minor", "price"))
+      : 0;
+    const priceMinor = variant && variantPriceMinor > 0 ? variantPriceMinor : parentPriceMinor;
+
+    const parentCostMinor = authoritativeMinor(product, "cost_price_minor", "cost_price");
+    const variantCostMinor = variant ? authoritativeMinor(variant, "cost_price_minor", "cost_price") : 0;
+    const costMinor = variant && variantCostMinor > 0 ? variantCostMinor : parentCostMinor;
+
     const lineSubtotalMinor = Math.round(priceMinor * itemQuantity);
     const itemDiscountMinor = Math.min(lineSubtotalMinor, toMinor(rawLineDiscount));
+    const displayName = variantLabel ? `${product.name} (${variantLabel})` : product.name;
     return {
-      id: crypto.randomUUID(), productId, isCustom: false, name: product.name, quantity: itemQuantity,
+      id: crypto.randomUUID(), productId, variantId: variant ? variant.id : null, variantLabel, isCustom: false, name: displayName, quantity: itemQuantity,
       priceType, unit: product.unit || null, priceMinor, costMinor,
       trackStock: product.track_stock !== 0,
       lineSubtotalMinor,
       itemDiscountMinor,
       taxExempt: Boolean(input.taxExempt),
       taxRate: Number(product.tax_rate || 0),
-      availableStock: Number(product.stock || 0),
+      availableStock: variant ? Number(variant.stock || 0) : Number(product.stock || 0),
     };
   });
 
   for (const [productId, requested] of requestedStock) {
-    const line = lines.find((item) => item.productId === productId);
+    const line = lines.find((item) => item.productId === productId && !item.variantId);
     if (line.trackStock && requested > line.availableStock + 1e-9) {
       throw new PosDomainError("INSUFFICIENT_STOCK", `Insufficient stock for ${line.name}`, { productId, available: line.availableStock, requested });
+    }
+  }
+  for (const [variantId, requested] of requestedVariantStock) {
+    const line = lines.find((item) => item.variantId === variantId);
+    if (line.trackStock && requested > line.availableStock + 1e-9) {
+      throw new PosDomainError("INSUFFICIENT_STOCK", `Insufficient stock for ${line.name}`, { productId: line.productId, variantId, available: line.availableStock, requested });
     }
   }
 
@@ -227,18 +258,49 @@ function calculateSaleLines(db, { storeId, items, discountType = "fixed", discou
 }
 
 function applyStockSale(db, storeId, staffId, orderId, lines, actionType = "sale") {
-  const totals = new Map();
+  const productTotals = new Map();
+  const variantTotals = new Map();
   for (const line of lines) {
     if (line.isCustom || !line.productId || !line.trackStock) continue;
-    totals.set(line.productId, (totals.get(line.productId) || 0) + line.quantity);
+    if (line.variantId) {
+      const existing = variantTotals.get(line.variantId) || { productId: line.productId, variantId: line.variantId, variantLabel: line.variantLabel, qty: 0 };
+      existing.qty += line.quantity;
+      variantTotals.set(line.variantId, existing);
+    } else {
+      productTotals.set(line.productId, (productTotals.get(line.productId) || 0) + line.quantity);
+    }
   }
   const logs = [];
-  for (const [productId, soldQuantity] of totals) {
+  for (const [productId, soldQuantity] of productTotals) {
     const product = db.prepare("SELECT name,stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     const previousStock = Number(product.stock);
     const info = db.prepare("UPDATE products SET stock=stock-? WHERE id=? AND store_id=? AND stock>=?").run(soldQuantity, productId, storeId, soldQuantity);
     if (info.changes !== 1) throw new PosDomainError("INSUFFICIENT_STOCK", `Insufficient stock for ${product.name}`);
     const log = { id: crypto.randomUUID(), store_id: storeId, product_id: productId, action_type: actionType, quantity: -soldQuantity, previous_stock: previousStock, current_stock: previousStock - soldQuantity, reason: `Order #${String(orderId).slice(0, 8)}`, staff_id: staffId || null };
+    db.prepare("INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(log.id, storeId, productId, actionType, -soldQuantity, log.previous_stock, log.current_stock, log.reason, log.staff_id);
+    logs.push(log);
+  }
+  for (const { productId, variantId, variantLabel, qty: soldQuantity } of variantTotals.values()) {
+    const product = db.prepare("SELECT name,stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
+    const variant = db.prepare("SELECT stock FROM product_variants WHERE id=? AND product_id=? AND store_id=?").get(variantId, productId, storeId);
+    if (!variant) throw new PosDomainError("VARIANT_NOT_FOUND", `Variant ${variantId} was not found`);
+    const info = db.prepare("UPDATE product_variants SET stock=stock-? WHERE id=? AND product_id=? AND store_id=? AND stock>=?").run(soldQuantity, variantId, productId, storeId, soldQuantity);
+    if (info.changes !== 1) throw new PosDomainError("INSUFFICIENT_STOCK", `Insufficient stock for ${product.name} (${variantLabel || "Variant"})`);
+    const previousProductStock = Number(product.stock || 0);
+    const nextProductStock = Math.max(0, previousProductStock - soldQuantity);
+    db.prepare("UPDATE products SET stock=? WHERE id=? AND store_id=?").run(nextProductStock, productId, storeId);
+    const log = {
+      id: crypto.randomUUID(),
+      store_id: storeId,
+      product_id: productId,
+      action_type: actionType,
+      quantity: -soldQuantity,
+      previous_stock: previousProductStock,
+      current_stock: nextProductStock,
+      reason: `Order #${String(orderId).slice(0, 8)} (${variantLabel || "Variant"})`,
+      staff_id: staffId || null,
+    };
     db.prepare("INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)")
       .run(log.id, storeId, productId, actionType, -soldQuantity, log.previous_stock, log.current_stock, log.reason, log.staff_id);
     logs.push(log);
@@ -256,10 +318,10 @@ function insertOrder(db, input, sale, totalMinor, storeCreditMinor = 0, original
     fromMinor(storeCreditMinor), "completed", input.staffId || null, originalOrderId, returnedItems ? JSON.stringify(returnedItems) : null,
     sale.subtotalMinor, sale.discountMinor, sale.taxMinor, totalMinor, storeCreditMinor, shiftId, fromMinor(creditDueMinor), creditDueMinor,
   );
-  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor,discount_amount,discount_amount_minor,is_custom,cost_price,cost_price_minor)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insertItem = db.prepare(`INSERT INTO order_items (id,store_id,order_id,product_id,variant_id,variant_label,name,price,quantity,total,price_type,unit,tax_rate,tax_amount,price_minor,total_minor,tax_amount_minor,discount_amount,discount_amount_minor,is_custom,cost_price,cost_price_minor)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const line of sale.lines) insertItem.run(
-    line.id, input.storeId, input.orderId, line.productId, line.name, fromMinor(line.priceMinor), line.quantity,
+    line.id, input.storeId, input.orderId, line.productId, line.variantId || null, line.variantLabel || null, line.name, fromMinor(line.priceMinor), line.quantity,
     fromMinor(line.totalMinor), line.priceType, line.unit, line.taxRate, fromMinor(line.taxMinor), line.priceMinor, line.totalMinor, line.taxMinor,
     fromMinor(line.itemDiscountMinor || 0), line.itemDiscountMinor || 0, line.isCustom ? 1 : 0,
     fromMinor(line.costMinor || 0), line.costMinor || 0,
@@ -308,7 +370,7 @@ function checkout(db, payload) {
       .run(crypto.randomUUID(), storeId, customerId, "partial_payment_credit", orderId, orderId, fromMinor(-paymentInfo.creditBalanceDueMinor), fromMinor(nextBalanceMinor), `Unpaid balance on Order #${String(orderId).slice(0, 8)}`, -paymentInfo.creditBalanceDueMinor, nextBalanceMinor);
   }
   const inventoryLogs = applyStockSale(db, storeId, orderInput.staffId, orderId, sale.lines);
-  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, isCustom: line.isCustom, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, discountAmount: fromMinor(line.itemDiscountMinor || 0), total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
+  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, variantId: line.variantId || null, variantLabel: line.variantLabel || null, isCustom: line.isCustom, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, discountAmount: fromMinor(line.itemDiscountMinor || 0), total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
   const payments = paymentInfo.rows.map((row) => ({ id: row.id, method: row.method, amount: fromMinor(row.amountMinor), reference: row.reference }));
   const result = {
     id: orderId, orderId, success: true, items, payments,
@@ -326,7 +388,7 @@ function checkout(db, payload) {
 function returnAllocation(db, storeId, orderId, requestedItems) {
   const order = db.prepare("SELECT id,customer_id,customer_name,status FROM orders WHERE id=? AND store_id=?").get(orderId, storeId);
   if (!order) throw new PosDomainError("ORDER_NOT_FOUND", "Original order was not found");
-  const purchased = db.prepare("SELECT id,product_id,name,quantity,price,price_minor,total,total_minor,discount_amount_minor,unit,price_type FROM order_items WHERE order_id=? AND store_id=? ORDER BY created_at,id").all(orderId, storeId);
+  const purchased = db.prepare("SELECT id,product_id,variant_id,variant_label,name,quantity,price,price_minor,total,total_minor,discount_amount_minor,unit,price_type FROM order_items WHERE order_id=? AND store_id=? ORDER BY created_at,id").all(orderId, storeId);
   if (purchased.length === 0) throw new PosDomainError("NO_RETURNABLE_ITEMS", "Original order has no returnable items");
   const already = new Map();
   for (const row of db.prepare("SELECT items_json FROM returns WHERE order_id=? AND store_id=? AND status='completed'").all(orderId, storeId)) {
@@ -357,7 +419,7 @@ function returnAllocation(db, storeId, orderId, requestedItems) {
         const effectiveUnitMinor = qty > 0 && netTotalMinor < Math.round(grossUnitMinor * qty)
           ? Math.max(0, Math.round(netTotalMinor / qty))
           : grossUnitMinor;
-        allocations.push({ orderItemId: row.id, productId: row.product_id, name: row.name, quantity: take, priceMinor: effectiveUnitMinor, unit: row.unit || null, priceType: row.price_type || "retail" });
+        allocations.push({ orderItemId: row.id, productId: row.product_id, variantId: row.variant_id || null, variantLabel: row.variant_label || null, name: row.name, quantity: take, priceMinor: effectiveUnitMinor, unit: row.unit || null, priceType: row.price_type || "retail" });
         already.set(row.id, exactReturned + take);
         remainingRequest -= take;
       }
@@ -373,16 +435,33 @@ function addReturnedStock(db, storeId, staffId, sourceId, allocations, actionTyp
   const grouped = new Map();
   for (const line of allocations) {
     if (!line.productId) continue; // custom non-inventory items have no stock to restock
-    grouped.set(line.productId, (grouped.get(line.productId) || 0) + line.quantity);
+    const key = `${line.productId}::${line.variantId || ""}`;
+    const existing = grouped.get(key) || { productId: line.productId, variantId: line.variantId || null, variantLabel: line.variantLabel || null, quantity: 0 };
+    existing.quantity += line.quantity;
+    grouped.set(key, existing);
   }
   const logs = [];
-  for (const [productId, returnedQuantity] of grouped) {
+  for (const { productId, variantId, variantLabel, quantity: returnedQuantity } of grouped.values()) {
     const product = db.prepare("SELECT stock,track_stock FROM products WHERE id=? AND store_id=?").get(productId, storeId);
     if (!product) throw new PosDomainError("PRODUCT_NOT_FOUND", `Returned product ${productId} no longer exists`);
     if (product.track_stock === 0) continue; // menu dishes: made to order, no stock movement
     const previousStock = Number(product.stock || 0);
+    if (variantId) {
+      db.prepare("UPDATE product_variants SET stock=stock+? WHERE id=? AND product_id=? AND store_id=?").run(returnedQuantity, variantId, productId, storeId);
+    }
     db.prepare("UPDATE products SET stock=stock+? WHERE id=? AND store_id=?").run(returnedQuantity, productId, storeId);
-    const log = { id: crypto.randomUUID(), store_id: storeId, product_id: productId, action_type: actionType, quantity: returnedQuantity, previous_stock: previousStock, current_stock: previousStock + returnedQuantity, reason: `${actionType === "return" ? "Return" : "Exchange return"} #${String(sourceId).slice(0, 8)}`, staff_id: staffId || null };
+    const baseReason = `${actionType === "return" ? "Return" : "Exchange return"} #${String(sourceId).slice(0, 8)}`;
+    const log = {
+      id: crypto.randomUUID(),
+      store_id: storeId,
+      product_id: productId,
+      action_type: actionType,
+      quantity: returnedQuantity,
+      previous_stock: previousStock,
+      current_stock: previousStock + returnedQuantity,
+      reason: variantLabel ? `${baseReason} (${variantLabel})` : baseReason,
+      staff_id: staffId || null,
+    };
     db.prepare("INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)")
       .run(log.id, storeId, productId, actionType, returnedQuantity, log.previous_stock, log.current_stock, log.reason, log.staff_id);
     logs.push(log);
@@ -478,7 +557,7 @@ function exchange(db, payload) {
     db.prepare("INSERT INTO customer_credit_logs (id,store_id,customer_id,source_type,source_id,order_id,amount,balance_after,note,amount_minor,balance_after_minor) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
       .run(customerCreditLog.id, storeId, order.customer_id, customerCreditLog.source_type, returnId, replacementOrderId, customerCreditLog.amount, customerCreditLog.balance_after, customerCreditLog.note, remainingBalanceMinor, nextBalanceMinor);
   }
-  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
+  const items = sale.lines.map((line) => ({ id: line.id, productId: line.productId, variantId: line.variantId || null, variantLabel: line.variantLabel || null, name: line.name, price: fromMinor(line.priceMinor), quantity: line.quantity, total: fromMinor(line.totalMinor), priceType: line.priceType, unit: line.unit, taxRate: line.taxRate, tax: fromMinor(line.taxMinor) }));
   const inventoryLogs = [...returnLogs, ...saleLogs];
   const result = { id: replacementOrderId, success: true, returnId, replacementOrderId, originalOrderId, items, returnedItems, subtotal: fromMinor(sale.subtotalMinor), discount: fromMinor(sale.discountMinor), tax: fromMinor(sale.taxMinor), total: fromMinor(amountDueMinor), value: fromMinor(returnCreditMinor), returnCredit: fromMinor(returnCreditMinor), amountDue: fromMinor(amountDueMinor), remainingBalance: fromMinor(remainingBalanceMinor), balanceOutcome: effectiveOutcome, paymentMethod: orderInput.paymentMethod, inventoryLogs, customerCreditLog };
   queue(db, storeId, "ORDER_RETURN", returnId, { id: returnId, order_id: originalOrderId, replacement_order_id: replacementOrderId, return_value: result.value, items: returnedItems, balance_outcome: effectiveOutcome, amount_due: result.amountDue, remaining_balance: result.remainingBalance });

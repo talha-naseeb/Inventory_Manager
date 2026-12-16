@@ -86,6 +86,26 @@ function validateRoll(input, index) {
   };
 }
 
+function validateVariant(input, index) {
+  assertExactKeys(input, ["id", "size", "color", "sku", "price", "wholesale_price", "cost_price", "stock"], `variants[${index}]`);
+  const size = optionalString(input.size, `variants[${index}].size`, 48);
+  const color = optionalString(input.color, `variants[${index}].color`, 48);
+  const sku = optionalString(input.sku, `variants[${index}].sku`, 80);
+  if (!size && !color && !sku) {
+    throw new SecurityError("INVALID_PAYLOAD", `variants[${index}] must specify at least a size, color, or SKU`);
+  }
+  return {
+    id: input.id ? id(input.id, `variants[${index}].id`) : crypto.randomUUID(),
+    size,
+    color,
+    sku,
+    price: readNumber(Number(input.price ?? 0), `variants[${index}].price`, { min: 0, max: 1_000_000_000 }),
+    wholesale_price: readNumber(Number(input.wholesale_price ?? 0), `variants[${index}].wholesale_price`, { min: 0, max: 1_000_000_000 }),
+    cost_price: readNumber(Number(input.cost_price ?? 0), `variants[${index}].cost_price`, { min: 0, max: 1_000_000_000 }),
+    stock: readNumber(Number(input.stock ?? 0), `variants[${index}].stock`, { min: 0, max: 1_000_000_000 }),
+  };
+}
+
 function validateCustomer(input) {
   assertExactKeys(input, ["id", "name", "phone", "email", "address"], "customer");
   return {
@@ -98,14 +118,16 @@ function validateCustomer(input) {
 }
 
 function validateOrderItem(input, index) {
-  assertExactKeys(input, ["id", "orderItemId", "product_id", "productId", "isCustom", "is_custom", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code", "discountAmount", "discount_amount", "taxExempt"], `items[${index}]`);
+  assertExactKeys(input, ["id", "orderItemId", "product_id", "productId", "variant_id", "variantId", "variant_label", "variantLabel", "isCustom", "is_custom", "name", "price", "quantity", "total", "price_type", "priceType", "unit", "stock", "sku", "brand", "brand_id", "image", "description", "wholesalePrice", "wholesale_price", "costPrice", "cost_price", "metersPerUnit", "meters_per_unit", "lowStockAlert", "tax_rate", "hsn_code", "discountAmount", "discount_amount", "taxExempt"], `items[${index}]`);
   const isCustom = Boolean(input.isCustom || input.is_custom);
   const productId = input.product_id || input.productId;
+  const variantId = input.variant_id || input.variantId;
   const discountAmount = input.discountAmount ?? input.discount_amount;
   return {
     ...(input.orderItemId ? { orderItemId: id(input.orderItemId, `items[${index}].orderItemId`) } : {}),
     isCustom,
     productId: isCustom ? null : (productId ? id(productId, `items[${index}].productId`) : null),
+    ...(!isCustom && variantId ? { variantId: id(variantId, `items[${index}].variantId`) } : {}),
     ...(isCustom ? {
       name: readString(input.name, `items[${index}].name`, { min: 1, max: 160 }),
       price: readNumber(Number(input.price), `items[${index}].price`, { min: 0, max: 1_000_000_000 }),
@@ -384,7 +406,53 @@ function registerApplicationIpc({
   router.secure("products:getBySku", "pos:use", (payload) => {
     assertExactKeys(payload, ["sku"]);
     return { sku: readString(payload.sku, "sku", { min: 1, max: 80 }) };
-  }, ({ payload, session }) => db.get("SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.sku=? COLLATE NOCASE AND p.store_id=?", [payload.sku, session.storeId]));
+  }, async ({ payload, session }) => {
+    const product = await db.get("SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.sku=? COLLATE NOCASE AND p.store_id=?", [payload.sku, session.storeId]);
+    if (product) return product;
+    const variantRow = await db.get(
+      `SELECT pv.id AS variant_id, pv.product_id AS variant_product_id, pv.size AS variant_size, pv.color AS variant_color,
+              pv.sku AS variant_sku, pv.price AS variant_price, pv.wholesale_price AS variant_wholesale_price,
+              pv.cost_price AS variant_cost_price, pv.stock AS variant_stock,
+              p.*, b.name AS brand
+       FROM product_variants pv
+       INNER JOIN products p ON p.id=pv.product_id AND p.store_id=pv.store_id
+       LEFT JOIN brands b ON p.brand_id=b.id
+       WHERE pv.sku=? COLLATE NOCASE AND pv.store_id=?
+       LIMIT 1`,
+      [payload.sku, session.storeId],
+    );
+    if (!variantRow) return null;
+    const {
+      variant_id,
+      variant_product_id,
+      variant_size,
+      variant_color,
+      variant_sku,
+      variant_price,
+      variant_wholesale_price,
+      variant_cost_price,
+      variant_stock,
+      ...parentProduct
+    } = variantRow;
+    return {
+      ...parentProduct,
+      matchedVariant: {
+        id: variant_id,
+        product_id: variant_product_id,
+        size: variant_size,
+        color: variant_color,
+        sku: variant_sku,
+        price: variant_price,
+        wholesale_price: variant_wholesale_price,
+        cost_price: variant_cost_price,
+        stock: variant_stock,
+      },
+    };
+  });
+  router.secure("products:getVariants", "pos:use", (payload) => {
+    assertExactKeys(payload, ["productId"]);
+    return { productId: id(payload.productId, "productId") };
+  }, ({ payload, session }) => db.all("SELECT id,product_id,size,color,sku,price,wholesale_price,cost_price,stock FROM product_variants WHERE product_id=? AND store_id=? ORDER BY size COLLATE NOCASE, color COLLATE NOCASE", [payload.productId, session.storeId]));
   router.secure("scanner:startPhone", "pos:use", emptyPayload, async ({ event }) => {
     return phoneScannerService.startPhoneScanner((scan) => {
       if (event?.sender && !event.sender.isDestroyed?.()) {
@@ -401,19 +469,24 @@ function registerApplicationIpc({
     assertExactKeys(payload || {}, ["search", "brandId"]);
     return { search: readString(payload?.search || "", "search", { max: 160 }), brandId: payload?.brandId ? id(payload.brandId, "brandId") : null };
   }, async ({ payload, session }) => {
-    let sql = "SELECT p.*, b.name AS brand FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.store_id=?";
+    let sql = "SELECT p.*, b.name AS brand, (SELECT COUNT(*) FROM product_variants pv WHERE pv.product_id = p.id AND pv.store_id = p.store_id) AS variant_count FROM products p LEFT JOIN brands b ON p.brand_id=b.id WHERE p.store_id=?";
     const params = [session.storeId];
     if (payload.brandId) { sql += " AND p.brand_id=?"; params.push(payload.brandId); }
     if (payload.search) { sql += " AND (p.name LIKE ? OR p.sku LIKE ?)"; params.push(`%${payload.search}%`, `%${payload.search}%`); }
     return db.all(`${sql} ORDER BY p.created_at DESC`, params);
   });
   router.secure("products:upsert", "inventory:manage", (payload) => {
-    assertExactKeys(payload, ["product", "rolls"]);
+    assertExactKeys(payload, ["product", "rolls", "variants"]);
     const product = validateProduct(payload.product);
     const rolls = readArray(payload.rolls || [], "rolls", { max: 500 }).map(validateRoll);
-    return { product, rolls };
+    const variants = payload.variants !== undefined ? readArray(payload.variants, "variants", { max: 100 }).map(validateVariant) : undefined;
+    return { product, rolls, variants };
   }, async ({ payload, session }) => {
-    const { product, rolls } = payload;
+    const { product, rolls, variants } = payload;
+    const effectiveStock = Array.isArray(variants) && variants.length > 0
+      ? variants.reduce((sum, v) => sum + v.stock, 0)
+      : product.stock;
+    const productToSave = { ...product, stock: effectiveStock };
     const prior = await db.get("SELECT * FROM products WHERE id=? AND store_id=?", [product.id, session.storeId]);
     const ops = [{
       sql: `INSERT INTO products (id, store_id, name, description, sku, brand_id, category, price, wholesale_price, cost_price, image, stock, unit, meters_per_unit, hsn_code, tax_rate, track_stock, price_minor, wholesale_price_minor, cost_price_minor)
@@ -422,12 +495,35 @@ function registerApplicationIpc({
             price=excluded.price, wholesale_price=excluded.wholesale_price, cost_price=excluded.cost_price, image=excluded.image,
             stock=excluded.stock, unit=excluded.unit, meters_per_unit=excluded.meters_per_unit, hsn_code=excluded.hsn_code, tax_rate=excluded.tax_rate, track_stock=excluded.track_stock,
             price_minor=excluded.price_minor, wholesale_price_minor=excluded.wholesale_price_minor, cost_price_minor=excluded.cost_price_minor`,
-      params: [product.id, session.storeId, product.name, product.description, product.sku, product.brand_id, product.category, product.price, product.wholesale_price, product.cost_price, product.image, product.stock, product.unit, product.meters_per_unit, product.hsn_code, product.tax_rate, product.track_stock, Math.round(product.price * 100), Math.round(product.wholesale_price * 100), Math.round(product.cost_price * 100)],
-    }, { sql: "DELETE FROM rolls WHERE product_id=? AND store_id=?", params: [product.id, session.storeId] }];
-    for (const roll of rolls) ops.push({ sql: "INSERT INTO rolls (id, store_id, product_id, roll_number, initial_length, current_length, unit) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [roll.id, session.storeId, product.id, roll.roll_number, roll.initial_length, roll.current_length, roll.unit] });
+      params: [productToSave.id, session.storeId, productToSave.name, productToSave.description, productToSave.sku, productToSave.brand_id, productToSave.category, productToSave.price, productToSave.wholesale_price, productToSave.cost_price, productToSave.image, productToSave.stock, productToSave.unit, productToSave.meters_per_unit, productToSave.hsn_code, productToSave.tax_rate, productToSave.track_stock, Math.round(productToSave.price * 100), Math.round(productToSave.wholesale_price * 100), Math.round(productToSave.cost_price * 100)],
+    }, { sql: "DELETE FROM rolls WHERE product_id=? AND store_id=?", params: [productToSave.id, session.storeId] }];
+    for (const roll of rolls) ops.push({ sql: "INSERT INTO rolls (id, store_id, product_id, roll_number, initial_length, current_length, unit) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [roll.id, session.storeId, productToSave.id, roll.roll_number, roll.initial_length, roll.current_length, roll.unit] });
+    if (variants !== undefined) {
+      ops.push({ sql: "DELETE FROM product_variants WHERE product_id=? AND store_id=?", params: [productToSave.id, session.storeId] });
+      for (const variant of variants) {
+        ops.push({
+          sql: "INSERT INTO product_variants (id, store_id, product_id, size, color, sku, price, price_minor, wholesale_price, wholesale_price_minor, cost_price, cost_price_minor, stock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          params: [
+            variant.id,
+            session.storeId,
+            productToSave.id,
+            variant.size,
+            variant.color,
+            variant.sku,
+            variant.price,
+            Math.round(variant.price * 100),
+            variant.wholesale_price,
+            Math.round(variant.wholesale_price * 100),
+            variant.cost_price,
+            Math.round(variant.cost_price * 100),
+            variant.stock,
+          ],
+        });
+      }
+    }
     await db.transaction(ops);
-    await queueOperation(db, session.storeId, "PRODUCT_UPSERT", product.id, product, prior);
-    return product.id;
+    await queueOperation(db, session.storeId, "PRODUCT_UPSERT", productToSave.id, productToSave, prior);
+    return productToSave.id;
   });
   router.secure("products:delete", "product:delete", (payload) => { assertExactKeys(payload, ["id"]); return { id: id(payload.id) }; }, async ({ payload, session }) => {
     const prior = await db.get("SELECT * FROM products WHERE id=? AND store_id=?", [payload.id, session.storeId]);
@@ -522,7 +618,7 @@ function registerApplicationIpc({
       [payload.orderId, session.storeId],
     );
     if (!order) return null;
-    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,COALESCE(NULLIF(oi.cost_price,0),p.cost_price,0) AS costPrice,oi.quantity,oi.discount_amount AS discountAmount,oi.tax_rate AS taxRate,oi.tax_amount AS taxAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
+    const items = await db.all("SELECT oi.id,oi.product_id AS productId,oi.variant_id AS variantId,oi.variant_label AS variantLabel,oi.is_custom AS isCustom,COALESCE(oi.name,p.name,'Unknown Item') AS name,oi.price,COALESCE(NULLIF(oi.cost_price,0),p.cost_price,0) AS costPrice,oi.quantity,oi.discount_amount AS discountAmount,oi.tax_rate AS taxRate,oi.tax_amount AS taxAmount,oi.total,oi.unit,oi.price_type AS priceType,p.sku FROM order_items oi LEFT JOIN products p ON oi.product_id=p.id WHERE oi.order_id=? AND oi.store_id=?", [payload.orderId, session.storeId]);
     const payments = await db.all("SELECT id,method,amount,reference,created_at AS createdAt FROM order_payments WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
     const creditLogs = await db.all("SELECT id,source_type AS sourceType,amount,balance_after AS balanceAfter,note,created_at AS createdAt FROM customer_credit_logs WHERE order_id=? AND store_id=? ORDER BY created_at ASC", [payload.orderId, session.storeId]);
     const shiftPayouts = order.shiftId

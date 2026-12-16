@@ -110,12 +110,24 @@ export const dbService = {
     return requireApi().products.getRolls({ productId });
   },
 
+  async getProductVariants(productId: string) {
+    return requireApi().products.getVariants({ productId });
+  },
+
   async listProducts(filters: { search?: string; brandId?: string } = {}) {
     return requireApi().products.list(filters);
   },
 
-  async upsertProduct(product: Record<string, unknown>, rolls: Array<Record<string, unknown>> = []) {
-    return requireApi().products.upsert({ product, rolls });
+  async upsertProduct(
+    product: Record<string, unknown>,
+    rolls: Array<Record<string, unknown>> = [],
+    variants?: Array<Record<string, unknown>>,
+  ) {
+    return requireApi().products.upsert({
+      product,
+      rolls,
+      ...(variants !== undefined ? { variants } : {}),
+    });
   },
 
   async deleteProduct(id: string) {

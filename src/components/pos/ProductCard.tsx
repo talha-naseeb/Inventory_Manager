@@ -11,28 +11,46 @@ import { ProductDetailModal } from "./ProductDetailModal";
 interface ProductCardProps {
   product: Product;
   wholesaleMode?: boolean;
+  showVariantsBadge?: boolean;
+  onPickVariant?: (product: Product) => void;
 }
 
-export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode = false }) => {
+export const ProductCard: React.FC<ProductCardProps> = ({
+  product,
+  wholesaleMode = false,
+  showVariantsBadge = false,
+  onPickVariant,
+}) => {
   const { cart, addItem, updateQuantity } = usePOSStore();
   const { businessDetails } = useThemeStore();
   const currency = businessDetails.currency;
 
+  const hasVariants = showVariantsBadge && (product.variantCount || 0) > 0;
   const priceType: "retail" | "wholesale" = wholesaleMode ? "wholesale" : "retail";
   const itemId = `${product.id}-${priceType}`;
   const cartItem = cart.find((item) => item.id === itemId);
-  const quantity = cartItem?.quantity || 0;
+  const quantity = hasVariants
+    ? cart.filter((item) => item.productId === product.id).reduce((sum, item) => sum + item.quantity, 0)
+    : cartItem?.quantity || 0;
   const [showDetail, setShowDetail] = useState(false);
   const unitSize = product.meters_per_unit && product.meters_per_unit > 1 ? product.meters_per_unit : 1;
   const displayQuantity = quantity > 0 ? quantity / unitSize : 0;
 
   const handleIncrement = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (hasVariants && onPickVariant) {
+      onPickVariant(product);
+      return;
+    }
     addItem(product, wholesaleMode);
   };
 
   const handleDecrement = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (hasVariants && onPickVariant) {
+      onPickVariant(product);
+      return;
+    }
     if (quantity > 0) {
       updateQuantity(itemId, Math.max(0, quantity - unitSize));
     }
@@ -41,7 +59,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
   return (
     <>
     <Card
-      onClick={() => setShowDetail(true)}
+      onClick={() => {
+        if (hasVariants && onPickVariant) {
+          onPickVariant(product);
+          return;
+        }
+        setShowDetail(true);
+      }}
       className={cn(
         "group flex flex-col overflow-hidden transition-all duration-200 border-2 border-slate-200/70 dark:border-dark-border bg-white dark:bg-dark-surface shadow-md hover:shadow-xl hover:-translate-y-1 hover:border-primary/50 hover:shadow-primary/10 cursor-pointer p-5 h-[fit-content] gap-4 flex-[1_1_220px] min-w-[220px] max-w-[270px]",
         quantity > 0 && (wholesaleMode ? "border-amber-400 ring-2 ring-amber-200 dark:ring-amber-900/30 shadow-lg" : "border-primary/60 ring-2 ring-primary/25 shadow-lg shadow-primary/10"),
@@ -56,7 +80,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, wholesaleMode
         <div className='flex-1 min-w-0 flex flex-col justify-center'>
           <h4 title={product.name} className='font-bold text-sm text-slate-800 dark:text-slate-100 line-clamp-2 leading-snug min-h-[2.6rem]'>{product.name}</h4>
           <p className='text-[11px] text-slate-400 dark:text-slate-500 line-clamp-2 leading-tight mt-1'>{product.description || "Fresh quality item."}</p>
-          <span className='text-[8px] font-bold text-slate-300 dark:text-slate-600 uppercase tracking-widest mt-1'>{product.brand || "Standard"}</span>
+          <div className='flex items-center gap-1.5 mt-1'>
+            <span className='text-[8px] font-bold text-slate-300 dark:text-slate-600 uppercase tracking-widest'>{product.brand || "Standard"}</span>
+            {hasVariants && (
+              <span className='px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300'>
+                {product.variantCount} sizes
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

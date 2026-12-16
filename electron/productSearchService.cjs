@@ -4,7 +4,8 @@ async function searchProducts(db, { search = "", category = "All", brand = "All"
   const trimmedSearch = String(search || "").trim();
 
   let sql = `
-    SELECT p.*, b.name as brand
+    SELECT p.*, b.name as brand,
+      (SELECT COUNT(*) FROM product_variants pv WHERE pv.product_id = p.id AND pv.store_id = p.store_id) AS variant_count
     FROM products p
     LEFT JOIN brands b ON p.brand_id = b.id
     WHERE p.store_id = ?
@@ -12,8 +13,8 @@ async function searchProducts(db, { search = "", category = "All", brand = "All"
   const params = [store_id];
 
   if (trimmedSearch) {
-    sql += " AND (p.sku = ? COLLATE NOCASE OR p.name LIKE ? OR p.sku LIKE ? OR b.name LIKE ? OR p.category LIKE ?)";
-    params.push(trimmedSearch, `%${trimmedSearch}%`, `%${trimmedSearch}%`, `%${trimmedSearch}%`, `%${trimmedSearch}%`);
+    sql += " AND (p.sku = ? COLLATE NOCASE OR p.name LIKE ? OR p.sku LIKE ? OR b.name LIKE ? OR p.category LIKE ? OR EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.store_id = p.store_id AND (pv.sku = ? COLLATE NOCASE OR pv.sku LIKE ?)))";
+    params.push(trimmedSearch, `%${trimmedSearch}%`, `%${trimmedSearch}%`, `%${trimmedSearch}%`, `%${trimmedSearch}%`, trimmedSearch, `%${trimmedSearch}%`);
   }
 
   if (category && category !== "All") {

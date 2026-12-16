@@ -33,8 +33,9 @@ declare global {
       search: (payload: { search: string; category: string; brand?: string }) => Promise<any[]>;
       getBySku: (payload: { sku: string }) => Promise<any>;
       getRolls: (payload: { productId: string }) => Promise<Array<{ id: string; roll_number: string; current_length: number; initial_length: number; unit: string }>>;
+      getVariants: (payload: { productId: string }) => Promise<Array<{ id: string; product_id: string; size: string | null; color: string | null; sku: string | null; price: number; wholesale_price: number; cost_price: number; stock: number }>>;
       list: (payload: { search?: string; brandId?: string }) => Promise<any[]>;
-      upsert: (payload: { product: Record<string, unknown>; rolls: Array<Record<string, unknown>> }) => Promise<string>;
+      upsert: (payload: { product: Record<string, unknown>; rolls: Array<Record<string, unknown>>; variants?: Array<Record<string, unknown>> }) => Promise<string>;
       delete: (payload: { id: string }) => Promise<Result>;
       bulkImport: (payload: { products: Array<Record<string, unknown>> }) => Promise<Result>;
       getFilterChips: () => Promise<{ categories: string[]; brands: string[] }>;

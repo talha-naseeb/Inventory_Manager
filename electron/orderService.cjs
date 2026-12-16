@@ -17,6 +17,7 @@ function legacyCheckoutPayload(orderData) {
     ...(Array.isArray(orderData.payments) ? { payments: orderData.payments } : {}),
     items: (orderData.items || []).map((item) => ({
       productId: item.productId || item.product_id || null,
+      ...(item.variantId || item.variant_id ? { variantId: item.variantId || item.variant_id } : {}),
       isCustom: Boolean(item.isCustom || item.is_custom),
       ...(item.name !== undefined ? { name: item.name } : {}),
       ...(item.price !== undefined ? { price: item.price } : {}),
