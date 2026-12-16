@@ -402,6 +402,8 @@ export const CloudSyncSettings: React.FC = () => {
   const [storeName, setStoreName] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [usingDefaultServer, setUsingDefaultServer] = useState(true);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [isConfigured, setIsConfigured] = useState(false);
@@ -493,6 +495,8 @@ export const CloudSyncSettings: React.FC = () => {
       });
       if (result?.success) {
         setCloudPassword("");
+        setShowPassword(false);
+        setShowConfirmPassword(false);
         setIsActivated(true);
         setIsAuthenticated(true);
         setActivationStoreId(result.storeId || activationStoreId.trim());
@@ -503,7 +507,11 @@ export const CloudSyncSettings: React.FC = () => {
         await loadSettings();
         showMsg("success", `Cloud sync enabled for ${result.storeName || result.storeId || "your store"}.`);
       } else {
-        showMsg("error", result?.error || "Cloud sign-in failed.");
+        const rawErr = result?.error || "";
+        const friendlyErr = /invalid login credentials/i.test(rawErr)
+          ? "Invalid email or password. If you haven't created a cloud account yet, switch to Sign Up first."
+          : rawErr || "Cloud sign-in failed.";
+        showMsg("error", friendlyErr, 7000);
       }
     } catch (err: any) {
       showMsg("error", err.message || "Cloud sign-in failed.");
@@ -531,6 +539,8 @@ export const CloudSyncSettings: React.FC = () => {
       if (result?.success) {
         setCloudPassword("");
         setConfirmPassword("");
+        setShowPassword(false);
+        setShowConfirmPassword(false);
         if (result.requiresEmailConfirmation) {
           setAuthTab("signin");
           showMsg("info", result.message || "Account created! Check your email to confirm, then sign in.", 8000);
@@ -718,7 +728,7 @@ export const CloudSyncSettings: React.FC = () => {
               <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 self-start">
                 <button
                   type="button"
-                  onClick={() => { setAuthTab("signin"); setMsg(null); }}
+                  onClick={() => { setAuthTab("signin"); setShowPassword(false); setShowConfirmPassword(false); setMsg(null); }}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer",
                     authTab === "signin"
@@ -730,7 +740,7 @@ export const CloudSyncSettings: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthTab("signup"); setMsg(null); }}
+                  onClick={() => { setAuthTab("signup"); setShowPassword(false); setShowConfirmPassword(false); setMsg(null); }}
                   className={cn(
                     "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer",
                     authTab === "signup"
@@ -758,17 +768,38 @@ export const CloudSyncSettings: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Password</label>
-                  <Input
-                    type="password"
-                    value={cloudPassword}
-                    onChange={(e) => setCloudPassword(e.target.value)}
-                    placeholder="Your cloud password"
-                    required
-                  />
+                  <div className="relative">
+                    <Input
+                      type={showPassword ? "text" : "password"}
+                      value={cloudPassword}
+                      onChange={(e) => setCloudPassword(e.target.value)}
+                      placeholder="Your cloud password"
+                      className="pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
                 </div>
                 <Button type="submit" disabled={activating} className="w-full">
                   {activating ? <><RefreshCw size={16} className="animate-spin mr-2" /> Signing In...</> : "Sign In & Activate Store"}
                 </Button>
+                <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+                  Don&apos;t have a cloud account yet?{" "}
+                  <button
+                    type="button"
+                    onClick={() => { setAuthTab("signup"); setShowPassword(false); setShowConfirmPassword(false); setMsg(null); }}
+                    className="font-bold text-primary hover:underline cursor-pointer"
+                  >
+                    Create one
+                  </button>
+                </p>
               </form>
             ) : (
               <form onSubmit={handleSignUp} className="space-y-4">
@@ -794,28 +825,60 @@ export const CloudSyncSettings: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Password</label>
-                    <Input
-                      type="password"
-                      value={cloudPassword}
-                      onChange={(e) => setCloudPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      required
-                    />
+                    <div className="relative">
+                      <Input
+                        type={showPassword ? "text" : "password"}
+                        value={cloudPassword}
+                        onChange={(e) => setCloudPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        className="pr-10"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Confirm Password</label>
-                    <Input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
-                      required
-                    />
+                    <div className="relative">
+                      <Input
+                        type={showConfirmPassword ? "text" : "password"}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="pr-10"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <Button type="submit" disabled={activating} className="w-full">
                   {activating ? <><RefreshCw size={16} className="animate-spin mr-2" /> Creating Account...</> : "Create Account & Enable Sync"}
                 </Button>
+                <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+                  Already have a cloud account?{" "}
+                  <button
+                    type="button"
+                    onClick={() => { setAuthTab("signin"); setShowPassword(false); setShowConfirmPassword(false); setMsg(null); }}
+                    className="font-bold text-primary hover:underline cursor-pointer"
+                  >
+                    Sign in
+                  </button>
+                </p>
               </form>
             )}
           </CardContent>
