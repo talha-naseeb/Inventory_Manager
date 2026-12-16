@@ -1,0 +1,14 @@
+---
+description: Enforce Electron main-process security boundary, domain integrity, and release checks
+globs: "electron/**/*.cjs,tests/**/*.cjs"
+alwaysApply: false
+---
+
+# Electron Security & POS Domain Rule
+
+- Never add a generic renderer `invoke` channel or raw SQL bridge in `electron/preload.cjs` or `src/services/database.ts`.
+- Register every IPC route through `electron/ipcRouter.cjs` with strict `assertExactKeys(...)` payload validation.
+- Always derive `storeId` and `staffId` from the trusted main-process session; reject renderer-supplied `store_id`/`staff_id`.
+- Keep checkout, returns, exchanges, and stock updates inside `electron/posTransactionDomain.cjs` using integer minor-unit (`*_minor`) math, idempotency (`transaction_requests`), and atomic transactions.
+- Forward any new order-item fields (e.g., `variantId`) through `electron/orderService.cjs` and `electron/exchangeService.cjs` as well as `electron/applicationIpc.cjs`.
+- Run `npm run release:check` after changes and never weaken or skip tests to pass.

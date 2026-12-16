@@ -15,7 +15,9 @@ release
 *.local
 
 .mcp.json
-/supabase
+/supabase/*
+!/supabase/migrations/
+!/supabase/migrations/**
 .superset
 
 # Editor directories and files
