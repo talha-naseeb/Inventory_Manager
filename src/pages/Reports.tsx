@@ -1,17 +1,24 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { TrendingUp, Package, Users, BarChart2, FileText, Download, DollarSign, ShoppingBag, Award, ArrowDownRight, Printer, Wallet } from "lucide-react";
-import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek } from "date-fns";
+import { format } from "date-fns";
 import { cn } from "../lib/utils";
 import { dbService } from "../services/database";
 import { useThemeStore } from "../store/useThemeStore";
 import { Button } from "../components/ui/Button";
 import { ListSkeleton, StatsSkeleton } from "../components/ui/Skeleton";
 import { usePermissions } from "../hooks/usePermissions";
+import { StaffPerformanceChart } from "../components/reports/StaffPerformanceChart";
+import {
+  formatPeriodDeltaBadge,
+  getComparisonPeriods,
+  mergeStaffPerformance,
+  type DatePreset,
+  type StaffSalesRow,
+} from "../lib/staffPerformance";
 import type { Shift } from "../types";
 
 type TabType = "sales" | "brands" | "products" | "tax" | "staff" | "shifts" | "export";
-type DatePreset = "today" | "week" | "month" | "year" | "all";
 
 interface SalesStat {
   totalRevenue: number;
@@ -43,12 +50,6 @@ interface ProductStat {
   revenue: number;
 }
 
-interface StaffStat {
-  staffName: string;
-  orderCount: number;
-  revenue: number;
-}
-
 const PRESETS: { id: DatePreset; label: string }[] = [
   { id: "today", label: "Today" },
   { id: "week", label: "This Week" },
@@ -56,22 +57,6 @@ const PRESETS: { id: DatePreset; label: string }[] = [
   { id: "year", label: "This Year" },
   { id: "all", label: "All Time" },
 ];
-
-function getDateRange(preset: DatePreset): { start: string; end: string } | undefined {
-  const now = new Date();
-  switch (preset) {
-    case "today":
-      return { start: format(now, "yyyy-MM-dd 00:00:00"), end: format(now, "yyyy-MM-dd 23:59:59") };
-    case "week":
-      return { start: format(startOfWeek(now), "yyyy-MM-dd 00:00:00"), end: format(endOfWeek(now), "yyyy-MM-dd 23:59:59") };
-    case "month":
-      return { start: format(startOfMonth(now), "yyyy-MM-dd 00:00:00"), end: format(endOfMonth(now), "yyyy-MM-dd 23:59:59") };
-    case "year":
-      return { start: `${now.getFullYear()}-01-01 00:00:00`, end: `${now.getFullYear()}-12-31 23:59:59` };
-    case "all":
-      return undefined;
-  }
-}
 
 function exportToCSV(data: any[], filename: string) {
   if (!data.length) return;
@@ -119,20 +104,30 @@ export const Reports: React.FC = () => {
   });
   const [brandStats, setBrandStats] = useState<BrandStat[]>([]);
   const [productStats, setProductStats] = useState<ProductStat[]>([]);
-  const [staffStats, setStaffStats] = useState<StaffStat[]>([]);
+  const [staffStats, setStaffStats] = useState<StaffSalesRow[]>([]);
+  const [previousStaffStats, setPreviousStaffStats] = useState<StaffSalesRow[]>([]);
   const [shiftStats, setShiftStats] = useState<Shift[]>([]);
+
+  const comparisonPeriods = useMemo(() => getComparisonPeriods(datePreset), [datePreset]);
+  const staffComparison = useMemo(
+    () => mergeStaffPerformance(staffStats, previousStaffStats),
+    [staffStats, previousStaffStats],
+  );
 
   const loadReportData = useCallback(async () => {
     setIsLoading(true);
-    const range = getDateRange(datePreset);
-    const start = range?.start;
-    const end = range?.end;
+    const periods = getComparisonPeriods(datePreset);
+    const start = periods.current?.start;
+    const end = periods.current?.end;
+    const prevStart = periods.previous?.start;
+    const prevEnd = periods.previous?.end;
     try {
-      const [sales, brands, products, staff, shifts] = await Promise.all([
+      const [sales, brands, products, staff, prevStaff, shifts] = await Promise.all([
         dbService.getSalesSummary(start, end),
         dbService.getSalesByBrand(start, end),
         dbService.getTopProducts(10, start, end),
         dbService.getStaffSales(start, end),
+        periods.previous ? dbService.getStaffSales(prevStart, prevEnd) : Promise.resolve([]),
         dbService.listShifts({ startDate: start, endDate: end, limit: 100 }),
       ]);
 
@@ -150,7 +145,8 @@ export const Reports: React.FC = () => {
       );
       setBrandStats(brands as BrandStat[]);
       setProductStats(products as ProductStat[]);
-      setStaffStats(staff as StaffStat[]);
+      setStaffStats(staff as StaffSalesRow[]);
+      setPreviousStaffStats((prevStaff || []) as StaffSalesRow[]);
       setShiftStats((shifts || []) as Shift[]);
     } catch (err) {
       console.error("Failed to load report data:", err);
@@ -186,7 +182,7 @@ export const Reports: React.FC = () => {
     </div>
   );
 
-  const totalStaffRevenue = staffStats.reduce((s, st) => s + st.revenue, 0) || 1;
+  const totalStaffRevenue = staffComparison.reduce((s, st) => s + st.currentRevenue, 0) || 1;
 
   return (
     <div className='space-y-6 max-w-7xl mx-auto pb-12'>
@@ -522,62 +518,132 @@ export const Reports: React.FC = () => {
 
             {/* ── STAFF ANALYTICS ── */}
             {activeTab === "staff" && (
-              <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6'>
-                <div className='flex items-center justify-between mb-6'>
-                  <h3 className='font-bold text-lg text-slate-900 dark:text-white'>Staff Performance</h3>
-                  <Button variant='outline' size='sm' onClick={() => exportToCSV(staffStats, "staff_performance")}>
+              <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6 space-y-6'>
+                <div className='flex flex-wrap items-center justify-between gap-3'>
+                  <div>
+                    <h3 className='font-bold text-lg text-slate-900 dark:text-white'>Staff Performance</h3>
+                    <p className='text-xs text-slate-500 dark:text-slate-400 mt-0.5'>
+                      {comparisonPeriods.previousLabel
+                        ? `${comparisonPeriods.currentLabel} compared with ${comparisonPeriods.previousLabel}`
+                        : comparisonPeriods.currentLabel}
+                    </p>
+                  </div>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() =>
+                      exportToCSV(
+                        staffComparison.map((row) => ({
+                          staffName: row.staffName,
+                          currentPeriod: comparisonPeriods.currentLabel,
+                          currentRevenue: row.currentRevenue.toFixed(2),
+                          previousPeriod: comparisonPeriods.previousLabel || "N/A",
+                          previousRevenue: row.previousRevenue.toFixed(2),
+                          revenueDelta: row.revenueDelta.toFixed(2),
+                          revenueChangePct: row.revenueChangePct !== null ? `${row.revenueChangePct.toFixed(1)}%` : "N/A",
+                          currentOrders: row.currentOrders,
+                          previousOrders: row.previousOrders,
+                        })),
+                        "staff_performance",
+                      )
+                    }
+                  >
                     <Download size={14} className='mr-1' /> Export CSV
                   </Button>
                 </div>
-                {staffStats.length === 0 ? (
+                {staffComparison.length === 0 ? (
                   <div className='text-center py-12 text-slate-400'>
                     <Users size={40} className='mx-auto mb-3 opacity-40' />
                     <p>No staff sales data for this period</p>
                   </div>
                 ) : (
-                  <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
-                    {staffStats.map((staff, i) => {
-                      const avgOrder = staff.orderCount > 0 ? staff.revenue / staff.orderCount : 0;
-                      const sharePct = (staff.revenue / totalStaffRevenue) * 100;
-                      return (
-                        <div
-                          key={i}
-                          className='p-5 rounded-2xl border border-slate-200 dark:border-dark-border bg-slate-50/70 dark:bg-dark-bg/50 hover:border-primary/50 hover:shadow-md transition-all flex flex-col justify-between gap-4'
-                        >
-                          <div className='flex items-start justify-between gap-2'>
-                            <div className='flex items-center gap-2.5 min-w-0'>
-                              <div
-                                className={cn(
-                                  "w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0",
-                                  i === 0 ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300",
-                                )}
-                              >
-                                {i === 0 ? <Award size={16} /> : `#${i + 1}`}
+                  <>
+                    <StaffPerformanceChart
+                      data={staffComparison}
+                      currency={currency}
+                      currentLabel={comparisonPeriods.currentLabel}
+                      previousLabel={comparisonPeriods.previousLabel}
+                    />
+
+                    <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
+                      {staffComparison.map((staff, i) => {
+                        const sharePct = (staff.currentRevenue / totalStaffRevenue) * 100;
+                        const deltaBadge = formatPeriodDeltaBadge(
+                          staff.currentRevenue,
+                          staff.previousRevenue,
+                          staff.revenueChangePct,
+                        );
+                        return (
+                          <div
+                            key={staff.staffKey}
+                            className='p-5 rounded-2xl border border-slate-200 dark:border-dark-border bg-slate-50/70 dark:bg-dark-bg/50 hover:border-primary/50 hover:shadow-md transition-all flex flex-col justify-between gap-4'
+                          >
+                            <div className='flex items-start justify-between gap-2'>
+                              <div className='flex items-center gap-2.5 min-w-0'>
+                                <div
+                                  className={cn(
+                                    "w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0",
+                                    i === 0 ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300",
+                                  )}
+                                >
+                                  {i === 0 ? <Award size={16} /> : `#${i + 1}`}
+                                </div>
+                                <h4 className='font-bold text-sm text-slate-900 dark:text-white truncate'>{staff.staffName || "Unknown"}</h4>
                               </div>
-                              <h4 className='font-bold text-sm text-slate-900 dark:text-white truncate'>{staff.staffName || "Unknown"}</h4>
+                              <div className='flex items-center gap-1.5 shrink-0'>
+                                {comparisonPeriods.previousLabel && (
+                                  <span
+                                    className={cn(
+                                      "px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums",
+                                      deltaBadge.tone === "positive"
+                                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                        : deltaBadge.tone === "negative"
+                                          ? "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                                          : deltaBadge.tone === "new"
+                                            ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                                            : "bg-slate-200/70 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
+                                    )}
+                                  >
+                                    {deltaBadge.label}
+                                  </span>
+                                )}
+                                <span className='px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary'>
+                                  {sharePct.toFixed(1)}%
+                                </span>
+                              </div>
                             </div>
-                            <span className='px-2 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0'>
-                              {sharePct.toFixed(1)}%
-                            </span>
-                          </div>
 
-                          <div>
-                            <p className='text-[11px] font-semibold uppercase tracking-wider text-slate-400'>Net Revenue</p>
-                            <p className='text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5'>
-                              {currency} {staff.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </p>
-                          </div>
+                            <div className='space-y-1'>
+                              <p className='text-[11px] font-semibold uppercase tracking-wider text-slate-400'>
+                                Net Revenue ({comparisonPeriods.currentLabel})
+                              </p>
+                              <p className='text-2xl font-black text-slate-900 dark:text-white tabular-nums'>
+                                {currency} {staff.currentRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </p>
+                              {comparisonPeriods.previousLabel && (
+                                <p className='text-xs text-slate-500 dark:text-slate-400 tabular-nums'>
+                                  Previous ({comparisonPeriods.previousLabel}):{" "}
+                                  <span className='font-semibold text-slate-700 dark:text-slate-200'>
+                                    {currency} {staff.previousRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                </p>
+                              )}
+                            </div>
 
-                          <div className='flex items-center justify-between pt-3 border-t border-slate-200/70 dark:border-dark-border text-xs'>
-                            <span className='font-semibold text-slate-500 dark:text-slate-400'>{staff.orderCount} orders</span>
-                            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'>
-                              Avg {currency} {avgOrder.toFixed(0)}/order
-                            </span>
+                            <div className='flex items-center justify-between pt-3 border-t border-slate-200/70 dark:border-dark-border text-xs'>
+                              <span className='font-semibold text-slate-500 dark:text-slate-400 tabular-nums'>
+                                {staff.currentOrders} orders
+                                {comparisonPeriods.previousLabel ? ` (prev ${staff.previousOrders})` : ""}
+                              </span>
+                              <span className='inline-flex items-center px-2.5 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 tabular-nums'>
+                                Avg {currency} {staff.currentAvgOrder.toFixed(0)}/order
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -802,7 +868,7 @@ export const Reports: React.FC = () => {
         )}
 
         {/* Staff performance */}
-        {staffStats.length > 0 && (
+        {staffComparison.length > 0 && (
           <>
             <h2 className="text-lg font-bold mb-3">Staff Performance</h2>
             <table className="w-full text-sm border border-slate-200">
@@ -810,15 +876,21 @@ export const Reports: React.FC = () => {
                 <tr className="bg-slate-100">
                   <th className="py-2 px-3 text-left font-bold">Staff</th>
                   <th className="py-2 px-3 text-right font-bold">Orders</th>
-                  <th className="py-2 px-3 text-right font-bold">Revenue</th>
+                  <th className="py-2 px-3 text-right font-bold">Current Revenue</th>
+                  {comparisonPeriods.previousLabel && (
+                    <th className="py-2 px-3 text-right font-bold">Previous Revenue ({comparisonPeriods.previousLabel})</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {staffStats.map((s, i) => (
-                  <tr key={i} className="border-b border-slate-100">
+                {staffComparison.map((s) => (
+                  <tr key={s.staffKey} className="border-b border-slate-100">
                     <td className="py-2 px-3 font-medium">{s.staffName || "Unknown"}</td>
-                    <td className="py-2 px-3 text-right">{s.orderCount}</td>
-                    <td className="py-2 px-3 text-right font-bold">{currency} {s.revenue.toFixed(2)}</td>
+                    <td className="py-2 px-3 text-right">{s.currentOrders}</td>
+                    <td className="py-2 px-3 text-right font-bold">{currency} {s.currentRevenue.toFixed(2)}</td>
+                    {comparisonPeriods.previousLabel && (
+                      <td className="py-2 px-3 text-right text-slate-600">{currency} {s.previousRevenue.toFixed(2)}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>

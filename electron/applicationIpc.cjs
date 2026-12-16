@@ -929,7 +929,8 @@ function registerApplicationIpc({
     const filter = payload.startDate ? "AND o.created_at BETWEEN ? AND ?" : "";
     const params = payload.startDate ? [payload.startDate, payload.endDate] : [];
     const rows = await db.all(
-      `SELECT COALESCE(s.name,'Unknown') staffName,
+      `SELECT COALESCE(o.staff_id,'unknown') staffId,
+              COALESCE(s.name,'Unknown') staffName,
               COUNT(o.id) orderCount,
               COALESCE(SUM(o.total),0) - COALESCE(SUM((SELECT SUM(CASE WHEN r.replacement_order_id IS NULL THEN r.return_value ELSE r.remaining_balance END) FROM returns r WHERE r.order_id=o.id AND r.store_id=o.store_id AND r.status='completed')),0) revenue
        FROM orders o
