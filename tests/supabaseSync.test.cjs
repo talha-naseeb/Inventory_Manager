@@ -5,9 +5,12 @@ const test = require("node:test");
 
 const repoRoot = path.resolve(__dirname, "..");
 const {
+  DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+  DEFAULT_SUPABASE_URL,
   isServiceRoleKey,
   normalizeStoreActivation,
   normalizeSyncSettings,
+  resolveDefaultSyncConfig,
 } = require("../electron/supabaseSyncConfig.cjs");
 const { prepareSyncOperation } = require("../electron/syncPayloads.cjs");
 
@@ -180,6 +183,7 @@ test("cloud sync settings UI exposes store activation controls", () => {
   assert.match(source, /cloudPassword/);
   assert.match(source, /activationStoreId/);
   assert.match(source, /window\.electronAPI\.cloud\.signIn/);
+  assert.match(source, /window\.electronAPI\.cloud\.signUp/);
   assert.match(source, /Activate Store/);
 });
 
@@ -230,6 +234,47 @@ test("Supabase multi-tenant RLS migration enforces forced RLS and security-defin
   assert.match(sql, /auth\.uid\(\)/i);
   assert.doesNotMatch(sql, /to anon/i);
   assert.doesNotMatch(sql, /x-store-id/i);
+});
+
+test("default Supabase config uses public publishable key only and rejects secret keys", () => {
+  assert.match(DEFAULT_SUPABASE_URL, /^https:\/\/[a-z0-9-]+\.supabase\.co$/);
+  assert.equal(isServiceRoleKey(DEFAULT_SUPABASE_PUBLISHABLE_KEY), false);
+  assert.equal(isServiceRoleKey("sb_secret_example_123"), true);
+
+  const resolved = resolveDefaultSyncConfig();
+  assert.equal(resolved.url, DEFAULT_SUPABASE_URL);
+  assert.equal(resolved.key, DEFAULT_SUPABASE_PUBLISHABLE_KEY);
+});
+
+test("cloud:signUp IPC route validates payload and rejects weak passwords or unknown keys", () => {
+  const { registerApplicationIpc } = require("../electron/applicationIpc.cjs");
+  const routes = new Map();
+  const collect = (channel, ...args) => routes.set(channel, { permission: args[0], validate: args.at(-2) });
+  registerApplicationIpc({ router: { public: collect, authenticated: collect, secure: collect } });
+
+  const signUpRoute = routes.get("cloud:signUp");
+  assert.ok(signUpRoute, "cloud:signUp route must be registered");
+  assert.equal(signUpRoute.permission, "sync:manage");
+
+  const valid = signUpRoute.validate({ email: "owner@shop.com", password: "password123", storeName: "Shop" });
+  assert.equal(valid.email, "owner@shop.com");
+  assert.equal(valid.storeName, "Shop");
+
+  assert.throws(() => signUpRoute.validate({ email: "owner@shop.com", password: "123" }), /at least 6/);
+  assert.throws(() => signUpRoute.validate({ email: "owner@shop.com", password: "password123", extra: true }), /unsupported field/);
+});
+
+test("self-service onboarding migration removes legacy dev policies and secures bootstrap_tenant_store", () => {
+  const migrationPath = path.join(repoRoot, "supabase/migrations/20261216000100_self_service_cloud_onboarding.sql");
+  assert.ok(fs.existsSync(migrationPath), "Self-service onboarding migration must exist");
+  const sql = fs.readFileSync(migrationPath, "utf8");
+
+  assert.match(sql, /drop policy if exists "dev anon sync access products" on products;/i);
+  assert.match(sql, /create or replace function public\.bootstrap_tenant_store/i);
+  assert.match(sql, /security definer/i);
+  assert.match(sql, /set search_path = public/i);
+  assert.match(sql, /auth\.uid\(\)/i);
+  assert.doesNotMatch(sql, /to anon/i);
 });
 
 test("tenant isolation prevents Store A sessions from reading Store B products, variants, prices, or orders", async () => {

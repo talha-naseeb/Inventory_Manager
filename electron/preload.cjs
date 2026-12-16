@@ -114,6 +114,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   cloud: {
     signIn: (payload) => call("cloud:signIn", payload),
+    signUp: (payload) => call("cloud:signUp", payload),
     signOut: () => callEmpty("cloud:signOut"),
     getSession: () => callEmpty("cloud:getSession"),
   },
