@@ -31,7 +31,7 @@
   },
   "build": {
     "appId": "com.inventoriman.pos",
-    "productName": "Inventory Manager POS",
+    "productName": "InventoriMan",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "directories": {
       "buildResources": "build",
