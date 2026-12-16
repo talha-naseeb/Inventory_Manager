@@ -1,7 +1,7 @@
 {
   "name": "inventoriman",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Offline-first desktop POS and inventory management system.",
   "author": "InventoriMan",
   "type": "module",
