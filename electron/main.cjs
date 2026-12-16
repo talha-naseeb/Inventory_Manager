@@ -71,6 +71,7 @@ function createWindow() {
     height: 800,
     minWidth: 960,
     minHeight: 640,
+    title: "InventoriMan",
     icon: appIconPath,
     show: !isSmokeTest,
     webPreferences: {
@@ -127,6 +128,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  app.setName("InventoriMan");
   protocol.handle("app-assets", (request) => {
     const filePath = assetUrlToPath(request.url);
     const userDataPath = app.getPath("userData");
