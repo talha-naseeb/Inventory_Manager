@@ -4,7 +4,7 @@
 > The desktop POS already exists and works: Electron, offline-first on better-sqlite3, Supabase sync per store,
 > PIN roles, encrypted backups. This plan turns it into a product sellable to any kind of business.
 >
-> Version 1.0 — 5 October 2026. Status: for review, no phase started yet.
+> Version 1.1 — 16 December 2026. Status: Phase 0 (Capability Engine & Business Mode Picker) implemented & verified; Phase 1 (First three modes & mode-aware navigation) in progress.
 
 ## One-line summary
 
@@ -391,15 +391,15 @@ Copy this table per task. One row per verification run; a failed run stays in th
 
 | Field                              | Entry |
 |------------------------------------|-------|
-| Task ID                            |       |
-| Build number                       |       |
-| Tester                             |       |
-| Date                               |       |
-| Manual acceptance steps run        |       |
-| Regression script result           |       |
-| Tenant-isolation check (if appl.)  |       |
-| Result (pass / fail)               |       |
-| Evidence (one line)                |       |
+| Task ID                            | Phase 0 (0.1–0.5) — Capability engine & mode picker |
+| Build number                       | 0.1.0 |
+| Tester                             | Automated (`npm run release:check`) |
+| Date                               | 2026-12-16 |
+| Manual acceptance steps run        | Settings Business Mode picker + Custom toggles + Dev capability override panel |
+| Regression script result           | Passed — 74/74 tests, lint, typecheck, build, Electron smoke |
+| Tenant-isolation check (if appl.)  | N/A |
+| Result (pass / fail)               | pass |
+| Evidence (one line)                | `src/config/businessModes.ts`, `src/hooks/useBusinessMode.ts`, `SystemSettings.tsx`, and `CapabilityDevPanel.tsx` verified on `v0.1.0` |
 
 ## Appendix B — Capability flag registry (quick reference)
 
