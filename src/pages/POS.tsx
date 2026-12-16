@@ -18,7 +18,8 @@ import {
 import { motion, Reorder } from "framer-motion";
 import { ProductCard } from "../components/pos/ProductCard";
 import { CartItem } from "../components/pos/CartItem";
-import type { OrderItem, Shift } from "../types";
+import type { OrderItem, Product, ProductVariant, Shift } from "../types";
+import { VariantPickerModal } from "../components/pos/VariantPickerModal";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/Card";
@@ -59,6 +60,7 @@ export const POS: React.FC = () => {
   // Shift state (optional with header badge)
   const [activeShift, setActiveShift] = useState<Shift | null>(null);
   const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
+  const [variantModalData, setVariantModalData] = useState<{ product: Product; variants: ProductVariant[] } | null>(null);
 
   // Customer picker state
   const [customerResults, setCustomerResults] = useState<{ id: string; name: string; phone: string | null }[]>([]);
@@ -105,7 +107,10 @@ export const POS: React.FC = () => {
   } = usePOSStore();
   const { businessDetails } = useThemeStore();
   const profile = useBusinessProfile();
-  const { mode, capabilities } = useBusinessMode();
+  const { mode, capabilities, hasCapability } = useBusinessMode();
+  const showBrands = hasCapability("brands");
+  const showBarcodeLabels = hasCapability("barcode_labels");
+  const showVariants = hasCapability("variants");
   const capabilityLabels =
     capabilities.length > 0 ? capabilities.map((flag) => CAPABILITY_DEFS[flag].label).join(", ") : "standard retail";
   const currency = businessDetails.currency;
@@ -128,6 +133,12 @@ export const POS: React.FC = () => {
     fetchTaxConfig();
     dbService.getActiveShift().then((sh) => setActiveShift(sh || null)).catch(() => setActiveShift(null));
   }, [fetchFilterChips, fetchTaxConfig]);
+
+  useEffect(() => {
+    if (!showBrands && selectedBrand !== "All") {
+      setSelectedBrand("All");
+    }
+  }, [showBrands, selectedBrand]);
 
   // Counter keyboard shortcuts: F2 search, F4 hold cart, F8 checkout
   useEffect(() => {
@@ -254,6 +265,7 @@ export const POS: React.FC = () => {
 
     try {
       let product = products.find((p) => (p.sku || "").toLowerCase() === skuLower);
+      let matchedVariant: ProductVariant | null = null;
       if (!product) {
         const p = await dbService.getProductBySku(sku);
         if (p) {
@@ -269,6 +281,19 @@ export const POS: React.FC = () => {
             unit: p.unit || "item",
             track_stock: p.track_stock,
           };
+          if (p.matchedVariant) {
+            matchedVariant = {
+              id: p.matchedVariant.id,
+              productId: p.matchedVariant.product_id,
+              size: p.matchedVariant.size,
+              color: p.matchedVariant.color,
+              sku: p.matchedVariant.sku,
+              price: p.matchedVariant.price,
+              wholesalePrice: p.matchedVariant.wholesale_price,
+              costPrice: p.matchedVariant.cost_price,
+              stock: p.matchedVariant.stock,
+            };
+          }
         }
       }
 
@@ -278,9 +303,11 @@ export const POS: React.FC = () => {
       }
 
       const store = usePOSStore.getState();
-      const existingBefore = store.cart.find((c) => c.productId === product!.id && !c.isCustom);
-      store.addItem(product, wholesaleMode);
-      const updatedItem = usePOSStore.getState().cart.find((c) => c.productId === product!.id && !c.isCustom);
+      const matchCartLine = (c: { productId?: string | null; variantId?: string | null; isCustom?: boolean }) =>
+        c.productId === product!.id && !c.isCustom && (matchedVariant ? c.variantId === matchedVariant.id : !c.variantId);
+      const existingBefore = store.cart.find(matchCartLine);
+      store.addItem(product, wholesaleMode, matchedVariant);
+      const updatedItem = usePOSStore.getState().cart.find(matchCartLine);
       if (updatedItem) {
         if (scanQty > 1) {
           const targetQty = existingBefore ? existingBefore.quantity + scanQty : scanQty;
@@ -289,7 +316,10 @@ export const POS: React.FC = () => {
         setLastScannedItemId(null);
         requestAnimationFrame(() => setLastScannedItemId(updatedItem.id));
       }
-      showScanNotice("ok", `Scanned: ${product.name} — type qty & press Enter`);
+      const scannedLabel = matchedVariant
+        ? `${product.name} (${[matchedVariant.size, matchedVariant.color].filter(Boolean).join(" / ") || matchedVariant.sku})`
+        : product.name;
+      showScanNotice("ok", `Scanned: ${scannedLabel} — type qty & press Enter`);
       return true;
     } catch (error) {
       console.error("Scan error:", error);
@@ -375,32 +405,34 @@ export const POS: React.FC = () => {
             >
               {wholesaleMode ? <Zap size={20} /> : <ZapOff size={20} />}
             </Button>
-            <Button
-              variant='outline'
-              size='icon'
-              className='h-12 w-12 rounded-xl bg-white dark:bg-dark-surface border-slate-200 dark:border-dark-border text-primary shadow-sm hover:shadow-md transition-all cursor-pointer'
-              onClick={() => setIsScannerOpen(true)}
-              title='Scan Barcode / QR'
-              aria-label='Scan Barcode or QR Code'
-            >
-              <svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' className='lucide lucide-qr-code'>
-                <rect width='5' height='5' x='3' y='3' rx='1' />
-                <rect width='5' height='5' x='16' y='3' rx='1' />
-                <rect width='5' height='5' x='3' y='16' rx='1' />
-                <path d='M21 16h-3a2 2 0 0 0-2 2v3' />
-                <path d='M21 21v.01' />
-                <path d='M12 7v3' />
-                <path d='M7 12h3' />
-                <path d='M12 12h.01' />
-                <path d='M16 7h3' />
-                <path d='M21 12h.01' />
-                <path d='M12 16v.01' />
-                <path d='M16 12h.01' />
-                <path d='M21 7v.01' />
-                <path d='M17 21h.01' />
-                <path d='M12 21h.01' />
-              </svg>
-            </Button>
+            {showBarcodeLabels && (
+              <Button
+                variant='outline'
+                size='icon'
+                className='h-12 w-12 rounded-xl bg-white dark:bg-dark-surface border-slate-200 dark:border-dark-border text-primary shadow-sm hover:shadow-md transition-all cursor-pointer'
+                onClick={() => setIsScannerOpen(true)}
+                title='Scan Barcode / QR'
+                aria-label='Scan Barcode or QR Code'
+              >
+                <svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' className='lucide lucide-qr-code'>
+                  <rect width='5' height='5' x='3' y='3' rx='1' />
+                  <rect width='5' height='5' x='16' y='3' rx='1' />
+                  <rect width='5' height='5' x='3' y='16' rx='1' />
+                  <path d='M21 16h-3a2 2 0 0 0-2 2v3' />
+                  <path d='M21 21v.01' />
+                  <path d='M12 7v3' />
+                  <path d='M7 12h3' />
+                  <path d='M12 12h.01' />
+                  <path d='M16 7h3' />
+                  <path d='M21 12h.01' />
+                  <path d='M12 16v.01' />
+                  <path d='M16 12h.01' />
+                  <path d='M21 7v.01' />
+                  <path d='M17 21h.01' />
+                  <path d='M12 21h.01' />
+                </svg>
+              </Button>
+            )}
             <Button
               variant='outline'
               className='h-12 px-3 rounded-xl gap-1.5 bg-white dark:bg-dark-surface border-slate-200 dark:border-dark-border text-slate-700 dark:text-slate-200 hover:border-primary/60 hover:text-primary cursor-pointer'
@@ -469,7 +501,7 @@ export const POS: React.FC = () => {
             ))}
           </div>
           <div className='flex items-center gap-2 shrink-0'>
-            {brandOptions.length > 0 && (
+            {showBrands && brandOptions.length > 0 && (
               <select
                 aria-label='Filter by brand'
                 value={selectedBrand}
@@ -530,7 +562,37 @@ export const POS: React.FC = () => {
             <div className='w-full py-16 text-center text-slate-400 text-sm'>No matching suits found. Try clearing filters.</div>
           ) : (
             visibleProducts.map((product) => (
-              <ProductCard key={product.id} product={product} wholesaleMode={wholesaleMode} />
+              <ProductCard
+                key={product.id}
+                product={product}
+                wholesaleMode={wholesaleMode}
+                showVariantsBadge={showVariants}
+                onPickVariant={async (target) => {
+                  try {
+                    const rows = await dbService.getProductVariants(target.id);
+                    if (!rows || rows.length === 0) {
+                      usePOSStore.getState().addItem(target, wholesaleMode);
+                      return;
+                    }
+                    setVariantModalData({
+                      product: target,
+                      variants: rows.map((v) => ({
+                        id: v.id,
+                        productId: v.product_id,
+                        size: v.size,
+                        color: v.color,
+                        sku: v.sku,
+                        price: v.price,
+                        wholesalePrice: v.wholesale_price,
+                        costPrice: v.cost_price,
+                        stock: v.stock,
+                      })),
+                    });
+                  } catch {
+                    usePOSStore.getState().addItem(target, wholesaleMode);
+                  }
+                }}
+              />
             ))
           )}
         </div>
@@ -887,6 +949,18 @@ export const POS: React.FC = () => {
       <CheckoutModal isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)} onSuccess={() => setIsCheckoutOpen(false)} initialPaymentMethod={initialPaymentMethod} />
       <ShiftModal isOpen={isShiftModalOpen} onClose={() => setIsShiftModalOpen(false)} activeShift={activeShift} onShiftChanged={setActiveShift} />
       <ScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} onScan={handleScan} title='Scan Product SKU' />
+      {variantModalData && (
+        <VariantPickerModal
+          product={variantModalData.product}
+          variants={variantModalData.variants}
+          wholesaleMode={wholesaleMode}
+          onSelect={(variant) => {
+            usePOSStore.getState().addItem(variantModalData.product, wholesaleMode, variant);
+            setVariantModalData(null);
+          }}
+          onClose={() => setVariantModalData(null)}
+        />
+      )}
     </div>
   );
 };

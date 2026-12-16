@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import type { Product, OrderItem, OrderPayment, HeldCart, ExchangeDraft, ExchangeTotals, ExchangeBalanceOutcome } from "../types";
+import type { Product, ProductVariant, OrderItem, OrderPayment, HeldCart, ExchangeDraft, ExchangeTotals, ExchangeBalanceOutcome } from "../types";
 import { dbService } from "../services/database";
 
 export interface CartItem extends OrderItem {
@@ -23,7 +23,7 @@ interface POSState {
   fetchFilterChips: () => Promise<void>;
   fetchTaxConfig: () => Promise<void>;
   defaultTaxRate: number;
-  addItem: (product: Product, isWholesale?: boolean) => void;
+  addItem: (product: Product, isWholesale?: boolean, variant?: ProductVariant | null) => void;
   addCustomItem: (name: string, price: number, quantity?: number) => void;
   removeItem: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
@@ -187,6 +187,8 @@ export const usePOSStore = create<POSState>()(
                 description: p.description,
                 unit: p.unit || "item",
                 meters_per_unit: p.meters_per_unit,
+                track_stock: p.track_stock,
+                variantCount: Number(p.variant_count || 0),
               })),
             });
           } catch (error) {
@@ -294,11 +296,17 @@ export const usePOSStore = create<POSState>()(
           set({ discountValue: clampedValue, discountType: type, ...recompute({ discountValue: clampedValue, discountType: type }) });
         },
 
-        addItem: (product: Product, isWholesale = false) => {
+        addItem: (product: Product, isWholesale = false, variant: ProductVariant | null = null) => {
           const { cart } = get();
-          const priceToUse = isWholesale ? product.wholesalePrice : product.price;
           const priceType: "retail" | "wholesale" = isWholesale ? "wholesale" : "retail";
-          const itemId = `${product.id}-${priceType}`;
+          const variantLabel = variant
+            ? [variant.size, variant.color].filter(Boolean).join(" / ") || variant.sku || "Variant"
+            : null;
+          const retailPrice = variant && variant.price > 0 ? variant.price : product.price;
+          const wholesalePrice = variant && variant.wholesalePrice > 0 ? variant.wholesalePrice : product.wholesalePrice;
+          const priceToUse = isWholesale ? wholesalePrice : retailPrice;
+          const itemId = variant ? `${product.id}-${variant.id}-${priceType}` : `${product.id}-${priceType}`;
+          const displayName = variantLabel ? `${product.name} (${variantLabel})` : product.name;
 
           const existingItem = cart.find((item) => item.id === itemId);
           const defaultQty = product.meters_per_unit && product.meters_per_unit > 1 ? product.meters_per_unit : 1;
@@ -315,8 +323,10 @@ export const usePOSStore = create<POSState>()(
               {
                 id: itemId,
                 productId: product.id,
+                variantId: variant?.id ?? null,
+                variantLabel,
                 isCustom: false,
-                name: product.name,
+                name: displayName,
                 quantity: defaultQty,
                 price: priceToUse,
                 discountAmount: 0,
@@ -325,7 +335,7 @@ export const usePOSStore = create<POSState>()(
                 priceType,
                 unit: product.unit || "item",
                 image: product.image,
-                wholesalePrice: product.wholesalePrice,
+                wholesalePrice,
               },
             ];
           }

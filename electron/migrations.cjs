@@ -637,6 +637,34 @@ async function runMigrations(db) {
         await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_category ON products(store_id, category)");
         await db.run("CREATE INDEX IF NOT EXISTS idx_products_store_brand ON products(store_id, brand_id)");
       }
+    },
+    {
+      name: "021_product_variants",
+      up: async (db) => {
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS product_variants (
+            id TEXT PRIMARY KEY,
+            store_id TEXT DEFAULT 'default',
+            product_id TEXT NOT NULL,
+            size TEXT,
+            color TEXT,
+            sku TEXT,
+            price REAL NOT NULL DEFAULT 0,
+            price_minor INTEGER NOT NULL DEFAULT 0,
+            wholesale_price REAL NOT NULL DEFAULT 0,
+            wholesale_price_minor INTEGER NOT NULL DEFAULT 0,
+            cost_price REAL NOT NULL DEFAULT 0,
+            cost_price_minor INTEGER NOT NULL DEFAULT 0,
+            stock REAL NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
+          )
+        `);
+        await db.run("CREATE INDEX IF NOT EXISTS idx_product_variants_product ON product_variants(store_id, product_id)");
+        await db.run("CREATE INDEX IF NOT EXISTS idx_product_variants_sku ON product_variants(store_id, sku COLLATE NOCASE)");
+        await ensureColumn(db, "order_items", "variant_id", "TEXT");
+        await ensureColumn(db, "order_items", "variant_label", "TEXT");
+      }
     }
   ];
 

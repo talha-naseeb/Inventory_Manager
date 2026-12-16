@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     search: (payload) => call("products:search", payload),
     getBySku: (payload) => call("products:getBySku", payload),
     getRolls: (payload) => call("products:getRolls", payload),
+    getVariants: (payload) => call("products:getVariants", payload),
     list: (payload) => call("products:list", payload),
     upsert: (payload) => call("products:upsert", payload),
     delete: (payload) => call("products:delete", payload),

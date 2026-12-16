@@ -7,6 +7,9 @@ import { cn, getSidebarContrast } from "../../lib/utils";
 import { Button } from "../ui/Button";
 import { useAuthStore } from "../../store/useAuthStore";
 import { SyncStatus } from "./SyncStatus";
+import { useBusinessMode } from "../../hooks/useBusinessMode";
+import type { Capability } from "../../config/businessModes";
+import { ModeIcon } from "../businessMode/ModeIcon";
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -30,6 +33,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const { isDarkMode, toggleDarkMode, primaryColor, accentColor, sidebarColor } = useThemeStore();
   const { currentStaff, logout } = useAuthStore();
+  const { mode, hasCapability } = useBusinessMode();
 
   // Default basic theme (sidebarColor === null) matches the Login/Logout brand gradient panel.
   const isGradientSidebar = !sidebarColor;
@@ -45,7 +49,13 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isLogoutModalOpen]);
 
-  const allMenuItems = [
+  const allMenuItems: Array<{
+    id: string;
+    icon: React.ReactNode;
+    label: string;
+    roles: string[];
+    requiredCapability?: Capability;
+  }> = [
     { id: "dashboard", icon: <LayoutDashboard size={20} />, label: "Dashboard", roles: ["owner", "admin", "manager"] },
     { id: "pos", icon: <ShoppingCart size={20} />, label: "POS", roles: ["owner", "admin", "manager", "cashier"] },
     { id: "sales-history", icon: <History size={20} />, label: "Sales History", roles: ["owner", "admin", "manager", "cashier"] },
@@ -56,7 +66,11 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
     { id: "settings", icon: <Settings size={20} />, label: "Settings", roles: ["owner", "admin", "manager"] },
   ];
 
-  const menuItems = allMenuItems.filter((item) => item.roles.includes(currentStaff?.role || "cashier"));
+  const menuItems = allMenuItems.filter(
+    (item) =>
+      item.roles.includes(currentStaff?.role || "cashier") &&
+      (!item.requiredCapability || hasCapability(item.requiredCapability)),
+  );
 
   const handleConfirmLogout = () => {
     setIsLogoutModalOpen(false);
@@ -165,6 +179,20 @@ export const Layout: React.FC<LayoutProps> = ({ children, currentPage, onPageCha
 
         {/* Navigation Items */}
         <nav aria-label='Main navigation' className='relative flex-1 py-5 px-3 space-y-1.5 overflow-y-auto overflow-x-hidden'>
+          {isSidebarExpanded && (
+            <div
+              className={cn(
+                "mx-1 mb-3 px-3 py-2 rounded-xl border flex items-center gap-2 text-xs font-bold",
+                isLightSidebar
+                  ? "bg-slate-100/80 border-slate-200/80 text-slate-700"
+                  : "bg-white/10 border-white/15 text-white/90",
+              )}
+              title={`Active business mode: ${mode.label}`}
+            >
+              <ModeIcon name={mode.icon} size={15} className='shrink-0' />
+              <span className='truncate'>{mode.label}</span>
+            </div>
+          )}
           {menuItems.map((item) => {
             const isActive = currentPage === item.id;
             return (
