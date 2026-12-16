@@ -1,19 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Key, CheckCircle, AlertTriangle, XCircle, RefreshCw, Copy, ExternalLink, Monitor, Cpu, HardDrive, FileText } from "lucide-react";
+import { Key, CheckCircle, AlertTriangle, XCircle, RefreshCw, Copy, ExternalLink, Monitor, Cpu, HardDrive, FileText, ShieldAlert, Users, Layers } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/Button";
-
-interface LicenseStatus {
-  status: "active" | "grace" | "expired";
-  daysLeft: number | null;
-  license: {
-    key: string;
-    plan: string;
-    activated_at: string | null;
-    expires_at: string | null;
-  } | null;
-}
+import { BUSINESS_MODES, isBusinessModeId } from "../../config/businessModes";
+import { useLicenseStore } from "../../store/useLicenseStore";
+import type { LicenseStatus } from "../../types";
 
 interface SystemInfo {
   appVersion: string;
@@ -35,17 +27,22 @@ export const LicenseSettings: React.FC = () => {
   const [isActivating, setIsActivating] = useState(false);
   const [activationMsg, setActivationMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedFingerprint, setCopiedFingerprint] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const refreshLicenseStore = useLicenseStore((s) => s.refresh);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, []);
 
   const loadData = async () => {
     setIsLoading(true);
     try {
       if (window.electronAPI) {
-        const [status, info] = await Promise.all([window.electronAPI.license.getStatus(), window.electronAPI.system.getInfo()]);
+        const [status, info] = await Promise.all([
+          window.electronAPI.license.getStatus(),
+          window.electronAPI.system.getInfo(),
+        ]);
         setLicenseStatus(status);
         setSystemInfo(info);
       }
@@ -57,20 +54,27 @@ export const LicenseSettings: React.FC = () => {
   };
 
   const handleActivate = async () => {
-    if (!licenseKey.trim()) return;
+    const trimmed = licenseKey.trim();
+    if (!trimmed) return;
     setIsActivating(true);
     setActivationMsg(null);
     try {
-      const result = await window.electronAPI?.license.activate(licenseKey.trim());
+      const result = await window.electronAPI?.license.activate(trimmed);
       if (result?.success) {
-        setActivationMsg({ type: "success", text: result.expiresAt ? `License activated! Expires: ${new Date(result.expiresAt).toLocaleDateString()}` : "License activated successfully." });
+        setActivationMsg({
+          type: "success",
+          text: result.expiresAt
+            ? `License activated (${result.plan || "active"})! Expires: ${new Date(result.expiresAt).toLocaleDateString()}`
+            : `License activated (${result.plan || "perpetual"}) successfully.`,
+        });
         setLicenseKey("");
+        await refreshLicenseStore();
         await loadData();
       } else {
         setActivationMsg({ type: "error", text: result?.error || "Activation failed." });
       }
-    } catch {
-      setActivationMsg({ type: "error", text: "Could not connect to license server." });
+    } catch (err: any) {
+      setActivationMsg({ type: "error", text: err?.message || "Could not verify or activate license key." });
     } finally {
       setIsActivating(false);
     }
@@ -90,6 +94,13 @@ export const LicenseSettings: React.FC = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleCopyFingerprint = () => {
+    if (!licenseStatus?.terminalFingerprint) return;
+    navigator.clipboard.writeText(licenseStatus.terminalFingerprint);
+    setCopiedFingerprint(true);
+    setTimeout(() => setCopiedFingerprint(false), 2000);
+  };
+
   const StatusBadge = ({ status }: { status: string }) => {
     const config = {
       active: { icon: <CheckCircle size={14} />, label: "Active", cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400" },
@@ -104,6 +115,13 @@ export const LicenseSettings: React.FC = () => {
     );
   };
 
+  const modesList = licenseStatus?.modes || licenseStatus?.license?.modes || [];
+  const planName = licenseStatus?.plan || licenseStatus?.license?.plan || "—";
+  const maxStaff = licenseStatus?.maxStaff ?? licenseStatus?.license?.max_staff;
+  const maxTerminals = licenseStatus?.maxTerminals ?? licenseStatus?.license?.max_terminals;
+  const rawKey = licenseStatus?.license?.key || "";
+  const keyPreview = rawKey.length > 36 ? `${rawKey.slice(0, 18)}…${rawKey.slice(-12)}` : rawKey;
+
   return (
     <div className='space-y-6'>
       {/* Sub-tabs */}
@@ -111,9 +129,10 @@ export const LicenseSettings: React.FC = () => {
         {(["license", "system"] as SubTab[]).map((t) => (
           <button
             key={t}
+            type='button'
             onClick={() => setSubTab(t)}
             className={cn(
-              "px-5 py-2 rounded-lg text-sm font-bold transition-all capitalize",
+              "px-5 py-2 rounded-lg text-sm font-bold transition-all capitalize cursor-pointer",
               subTab === t ? "bg-white dark:bg-dark-surface shadow text-slate-900 dark:text-white" : "text-slate-500 hover:text-slate-700",
             )}
           >
@@ -128,45 +147,122 @@ export const LicenseSettings: React.FC = () => {
         </div>
       ) : (
         <motion.div key={subTab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
-          {/* ── LICENSE TAB ── */}
           {subTab === "license" && (
             <div className='space-y-5'>
+              {(licenseStatus?.tampered || licenseStatus?.clockTampered || licenseStatus?.storeMismatch) && (
+                <div className='p-4 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl flex items-start gap-3 text-sm text-rose-700 dark:text-rose-300'>
+                  <ShieldAlert size={18} className='shrink-0 mt-0.5' />
+                  <div>
+                    <p className='font-bold'>
+                      {licenseStatus.clockTampered
+                        ? "System Clock Rollback Detected"
+                        : licenseStatus.storeMismatch
+                          ? "License Bound to Another Store"
+                          : "License Verification Failed"}
+                    </p>
+                    <p className='text-xs mt-0.5 opacity-90'>
+                      {licenseStatus.clockTampered
+                        ? "Verify your computer's date and time, or activate a valid license key."
+                        : licenseStatus.storeMismatch
+                          ? "This key is issued for a different store ID. Sign into that store or activate a key for this store."
+                          : "The stored license signature could not be verified. Paste a valid signed INV1 license key below."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Current Status Card */}
               <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6'>
                 <div className='flex items-start justify-between mb-4'>
                   <div>
                     <h3 className='font-bold text-slate-900 dark:text-white'>Current License</h3>
-                    <p className='text-sm text-slate-500 mt-0.5'>Your subscription details</p>
+                    <p className='text-sm text-slate-500 mt-0.5'>Offline-verified Ed25519 subscription & plan entitlements</p>
                   </div>
                   {licenseStatus && <StatusBadge status={licenseStatus.status} />}
                 </div>
 
-                <div className='grid grid-cols-2 gap-4'>
+                <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'>
                   <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
-                    <p className='text-xs text-slate-500 font-medium mb-1'>License Key</p>
-                    <p className='font-mono text-sm text-slate-800 dark:text-slate-200 break-all'>{licenseStatus?.license?.key || "—"}</p>
+                    <p className='text-xs text-slate-500 font-medium mb-1'>Key ID / License</p>
+                    <p className='font-mono text-sm text-slate-800 dark:text-slate-200 break-all'>
+                      {licenseStatus?.keyId || keyPreview || "—"}
+                    </p>
                   </div>
                   <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
                     <p className='text-xs text-slate-500 font-medium mb-1'>Plan</p>
-                    <p className='font-bold text-slate-800 dark:text-slate-200 capitalize'>{licenseStatus?.license?.plan || "—"}</p>
-                  </div>
-                  <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
-                    <p className='text-xs text-slate-500 font-medium mb-1'>Activated</p>
-                    <p className='text-sm text-slate-800 dark:text-slate-200'>{licenseStatus?.license?.activated_at ? new Date(licenseStatus.license.activated_at).toLocaleDateString() : "—"}</p>
+                    <p className='font-bold text-slate-800 dark:text-slate-200 capitalize'>{planName}</p>
                   </div>
                   <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
                     <p className='text-xs text-slate-500 font-medium mb-1'>Expires</p>
                     <p className='text-sm text-slate-800 dark:text-slate-200'>
-                      {licenseStatus?.license?.expires_at ? new Date(licenseStatus.license.expires_at).toLocaleDateString() : "Perpetual ♾️"}
+                      {licenseStatus?.license?.expires_at ? new Date(licenseStatus.license.expires_at).toLocaleDateString() : licenseStatus?.license ? "Perpetual" : "—"}
+                    </p>
+                  </div>
+                  <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
+                    <p className='text-xs text-slate-500 font-medium mb-1 flex items-center gap-1.5'>
+                      <Users size={12} /> Active Staff Limit
+                    </p>
+                    <p className='font-bold text-slate-800 dark:text-slate-200'>
+                      {maxStaff === null || maxStaff === undefined ? "Unlimited" : maxStaff}
+                    </p>
+                  </div>
+                  <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
+                    <p className='text-xs text-slate-500 font-medium mb-1 flex items-center gap-1.5'>
+                      <Monitor size={12} /> Terminal Limit
+                    </p>
+                    <p className='font-bold text-slate-800 dark:text-slate-200'>
+                      {maxTerminals === null || maxTerminals === undefined ? "Unlimited" : maxTerminals}
+                    </p>
+                  </div>
+                  <div className='bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
+                    <p className='text-xs text-slate-500 font-medium mb-1'>Store Binding</p>
+                    <p className='font-mono text-xs text-slate-800 dark:text-slate-200 break-all'>
+                      {licenseStatus?.storeId || "Any Store"}
                     </p>
                   </div>
                 </div>
+
+                {/* Allowed Modes */}
+                <div className='mt-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4'>
+                  <p className='text-xs text-slate-500 font-medium mb-2 flex items-center gap-1.5'>
+                    <Layers size={12} /> Licensed Business Modes
+                  </p>
+                  {modesList.length === 0 ? (
+                    <p className='text-xs text-slate-500'>No active business modes.</p>
+                  ) : modesList.includes("*") ? (
+                    <span className='inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary'>
+                      All Business Modes Included
+                    </span>
+                  ) : (
+                    <div className='flex flex-wrap gap-1.5'>
+                      {modesList.map((mode) => (
+                        <span key={mode} className='px-2.5 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary capitalize'>
+                          {isBusinessModeId(mode) ? BUSINESS_MODES[mode].label : mode === "custom" ? "Custom Mode" : mode}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Terminal Fingerprint */}
+                {licenseStatus?.terminalFingerprint && (
+                  <div className='mt-4 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3.5'>
+                    <div>
+                      <p className='text-[11px] text-slate-500 font-medium'>Terminal Fingerprint</p>
+                      <p className='font-mono text-xs font-bold text-slate-800 dark:text-slate-200'>{licenseStatus.terminalFingerprint}</p>
+                    </div>
+                    <Button variant='outline' size='sm' onClick={handleCopyFingerprint}>
+                      <Copy size={13} className='mr-1.5' />
+                      {copiedFingerprint ? "Copied" : "Copy ID"}
+                    </Button>
+                  </div>
+                )}
 
                 {licenseStatus?.status === "grace" && (
                   <div className='mt-4 p-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl flex items-center gap-2 text-sm text-amber-700 dark:text-amber-400'>
                     <AlertTriangle size={16} />
                     <span>
-                      {licenseStatus.daysLeft} day{licenseStatus.daysLeft !== 1 ? "s" : ""} of grace period remaining. Renew now to avoid lockout.
+                      {licenseStatus.daysLeft} day{licenseStatus.daysLeft !== 1 ? "s" : ""} of grace period remaining. Renew now before owner-only lock activates.
                     </span>
                   </div>
                 )}
@@ -179,23 +275,26 @@ export const LicenseSettings: React.FC = () => {
                     <Key size={18} className='text-primary' />
                   </div>
                   <div>
-                    <h3 className='font-bold text-slate-900 dark:text-white'>Activate License</h3>
-                    <p className='text-xs text-slate-500'>Enter a new license key to activate or renew</p>
+                    <h3 className='font-bold text-slate-900 dark:text-white'>Activate Signed License Key</h3>
+                    <p className='text-xs text-slate-500'>Paste your case-sensitive <code className='font-mono'>INV1....</code> commercial license key to activate or renew offline</p>
                   </div>
                 </div>
 
-                <div className='flex gap-3'>
-                  <input
-                    type='text'
+                <div className='space-y-3'>
+                  <textarea
+                    rows={3}
                     value={licenseKey}
-                    onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-                    placeholder='XXXX-XXXX-XXXX-XXXX'
-                    className='flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800 font-mono text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/50'
-                    onKeyDown={(e) => e.key === "Enter" && handleActivate()}
+                    onChange={(e) => setLicenseKey(e.target.value)}
+                    placeholder='INV1.eyJ2IjoxLC...'
+                    spellCheck={false}
+                    className='w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800 font-mono text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/50 resize-y'
                   />
-                  <Button onClick={handleActivate} disabled={isActivating || !licenseKey.trim()}>
-                    {isActivating ? <RefreshCw size={16} className='animate-spin' /> : "Activate"}
-                  </Button>
+                  <div className='flex justify-end'>
+                    <Button onClick={handleActivate} disabled={isActivating || !licenseKey.trim()}>
+                      {isActivating ? <RefreshCw size={16} className='animate-spin mr-2' /> : <Key size={16} className='mr-2' />}
+                      {isActivating ? "Verifying..." : "Activate License"}
+                    </Button>
+                  </div>
                 </div>
 
                 {activationMsg && (
@@ -204,7 +303,7 @@ export const LicenseSettings: React.FC = () => {
                     animate={{ opacity: 1, y: 0 }}
                     className={cn("mt-3 text-sm font-medium", activationMsg.type === "success" ? "text-emerald-600" : "text-rose-600")}
                   >
-                    {activationMsg.type === "success" ? "✅" : "❌"} {activationMsg.text}
+                    {activationMsg.text}
                   </motion.p>
                 )}
               </div>
@@ -241,7 +340,6 @@ export const LicenseSettings: React.FC = () => {
                 </div>
               </div>
 
-              {/* Log File */}
               <div className='bg-white dark:bg-dark-surface rounded-2xl border border-slate-200 dark:border-dark-border p-6'>
                 <div className='flex items-center gap-3 mb-4'>
                   <div className='p-2 bg-slate-100 dark:bg-slate-800 rounded-xl'>
@@ -260,7 +358,7 @@ export const LicenseSettings: React.FC = () => {
 
                 <Button variant='outline' onClick={handleOpenLog} className='w-full justify-center'>
                   <ExternalLink size={14} className='mr-2' />
-                  Open Log File in Notepad
+                  Open Log File
                 </Button>
               </div>
             </div>

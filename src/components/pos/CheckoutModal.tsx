@@ -7,6 +7,8 @@ import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
 import { ReceiptPreview } from "./ReceiptPreview";
 import { ProductImage } from "../ui/ProductImage";
+import { OverridePinModal } from "./OverridePinModal";
+import { formatIpcError, isPermissionLimitError } from "../../lib/permissionErrors";
 import type { ExchangeBalanceOutcome, OrderItem, OrderPayment } from "../../types";
 
 interface CheckoutModalProps {
@@ -64,6 +66,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [overrideReason, setOverrideReason] = useState<string | null>(null);
 
   const { total, subtotal, discount, tax, customerName, customerId, cart, clearCart, completeOrder, exchangeDraft, getExchangeTotals } = usePOSStore();
   const exchangeTotals = getExchangeTotals();
@@ -78,16 +81,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
     setSplitRows([{ id: crypto.randomUUID(), method: initialPaymentMethod || "cash", amount: amountToPay > 0 ? amountToPay.toFixed(2) : "", reference: "" }]);
     setBalanceOutcome("none");
     setErrorMsg(null);
+    setOverrideReason(null);
   }, [isOpen, initialPaymentMethod, amountToPay]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isProcessing && !isSuccess) onClose();
+      if (e.key === "Escape" && !isProcessing && !isSuccess && !overrideReason) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isProcessing, isSuccess, onClose]);
+  }, [isOpen, isProcessing, isSuccess, overrideReason, onClose]);
 
   const parsedSplitPayments: OrderPayment[] = splitRows
     .map((r) => ({
@@ -133,7 +137,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
     setSplitRows((rows) => (rows.length > 1 ? rows.filter((r) => r.id !== id) : rows));
   };
 
-  const handleCheckout = async () => {
+  const submitCheckout = async (overridePin?: string) => {
     setErrorMsg(null);
     if (requiresPayment && !isSplitMode && !paymentMethod) return;
     if (requiresPayment && isSplitMode) {
@@ -185,16 +189,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
       const orderId = await completeOrder(finalPaymentMethod, {
         balanceOutcome,
         ...(effectivePayments && effectivePayments.length > 0 ? { payments: effectivePayments } : {}),
+        ...(overridePin ? { overridePin } : {}),
       });
+      setOverrideReason(null);
       setReceiptSnapshot({ ...snapshot, orderNo: orderId });
       setIsProcessing(false);
       setIsSuccess(true);
     } catch (error: any) {
-      console.error("Checkout failed:", error);
-      setErrorMsg(error?.message || "Checkout failed. Please review payment details and try again.");
       setIsProcessing(false);
+      if (!overridePin && isPermissionLimitError(error)) {
+        setOverrideReason(formatIpcError(error, "This action exceeds your permission limit."));
+        return;
+      }
+      if (overridePin) {
+        throw error;
+      }
+      console.error("Checkout failed:", error);
+      setErrorMsg(formatIpcError(error, "Checkout failed. Please review payment details and try again."));
     }
   };
+
+  const handleCheckout = () => void submitCheckout();
 
   const handleComplete = () => {
     onSuccess();
@@ -561,6 +576,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
             </>
           )}
         </motion.div>
+        <OverridePinModal
+          isOpen={Boolean(overrideReason)}
+          reason={overrideReason || ""}
+          actionLabel='Approve & Complete Sale'
+          onCancel={() => setOverrideReason(null)}
+          onConfirm={(pin) => submitCheckout(pin)}
+        />
       </div>
     </AnimatePresence>
   );

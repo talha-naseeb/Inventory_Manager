@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Globe, DollarSign, Clock, Check, SlidersHorizontal } from "lucide-react";
+import { Globe, DollarSign, Clock, Check, SlidersHorizontal, Lock } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 import { Input } from "../ui/Input";
 import { useThemeStore } from "../../store/useThemeStore";
@@ -16,6 +16,7 @@ import {
 import { useBusinessMode } from "../../hooks/useBusinessMode";
 import { useBusinessProfile } from "../../hooks/useBusinessProfile";
 import { useBusinessProfileStore } from "../../store/useBusinessProfileStore";
+import { useLicenseStore } from "../../store/useLicenseStore";
 import { cn } from "../../lib/utils";
 import { ModeIcon } from "../businessMode/ModeIcon";
 import { CapabilityDevPanel } from "./CapabilityDevPanel";
@@ -24,6 +25,8 @@ export const SystemSettings: React.FC = () => {
   const { businessDetails, setBusinessDetails } = useThemeStore();
   const profile = useBusinessProfile();
   const { modeId: selectedMode } = useBusinessMode();
+  const isModeAllowed = useLicenseStore((s) => s.isModeAllowed);
+  const licensePlan = useLicenseStore((s) => s.licenseStatus?.plan);
   const customCapabilities = useBusinessProfileStore((s) => s.customCapabilities);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [customStockUnitDraft, setCustomStockUnitDraft] = useState(profile.customStockUnit);
@@ -101,6 +104,14 @@ export const SystemSettings: React.FC = () => {
 
   const selectMode = (modeId: BusinessModeSelection) => {
     if (modeId === selectedMode || profile.isSaving) return;
+    if (!isModeAllowed(modeId)) {
+      const label = modeId === "custom" ? "Custom Mode" : getBusinessMode(modeId).label;
+      showStatusMessage({
+        type: "error",
+        text: `${label} requires a license upgrade${licensePlan ? ` (current plan: ${licensePlan})` : ""}. Activate a plan in Settings → License.`,
+      });
+      return;
+    }
     const mode = getBusinessMode(modeId);
     void saveProfile({
       businessMode: modeId,
@@ -191,6 +202,7 @@ export const SystemSettings: React.FC = () => {
               {BUSINESS_MODE_IDS.map((modeId) => {
                 const mode = BUSINESS_MODES[modeId];
                 const isActive = selectedMode === modeId;
+                const allowed = isModeAllowed(modeId);
                 const chipLabels = mode.capabilities.slice(0, 3).map((flag) => CAPABILITY_DEFS[flag].label);
                 const extraCount = mode.capabilities.length - chipLabels.length;
 
@@ -205,7 +217,9 @@ export const SystemSettings: React.FC = () => {
                       "group relative rounded-2xl border p-4 text-left transition-all focus:outline-none focus:ring-2 focus:ring-primary/30 focus:ring-offset-2 focus:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-dark-surface",
                       isActive
                         ? "border-primary bg-primary/5 shadow-sm shadow-primary/10 dark:bg-primary/10"
-                        : "border-slate-200 bg-white hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md dark:border-dark-border dark:bg-slate-800/50 dark:hover:border-primary/40",
+                        : !allowed
+                          ? "border-slate-200/80 bg-slate-50/70 opacity-75 hover:border-amber-400/60 dark:border-dark-border dark:bg-slate-900/40"
+                          : "border-slate-200 bg-white hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md dark:border-dark-border dark:bg-slate-800/50 dark:hover:border-primary/40",
                     )}
                   >
                     <div className='mb-3 flex items-center justify-between gap-3'>
@@ -219,11 +233,15 @@ export const SystemSettings: React.FC = () => {
                       >
                         <ModeIcon name={mode.icon} size={16} />
                       </span>
-                      {isActive && (
+                      {isActive ? (
                         <span className='rounded-full bg-primary p-1 text-white'>
                           <Check size={14} aria-hidden='true' />
                         </span>
-                      )}
+                      ) : !allowed ? (
+                        <span className='inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'>
+                          <Lock size={10} aria-hidden='true' /> Upgrade
+                        </span>
+                      ) : null}
                     </div>
                     <p className='text-sm font-bold text-slate-900 dark:text-slate-100'>{mode.label}</p>
                     <p className='mt-1 text-xs text-slate-500'>{mode.tagline}</p>
@@ -252,7 +270,9 @@ export const SystemSettings: React.FC = () => {
                   "group relative rounded-2xl border border-dashed p-4 text-left transition-all focus:outline-none focus:ring-2 focus:ring-primary/30 focus:ring-offset-2 focus:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-offset-dark-surface",
                   selectedMode === "custom"
                     ? "border-primary bg-primary/5 shadow-sm shadow-primary/10 dark:bg-primary/10"
-                    : "border-slate-300 bg-white hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md dark:border-dark-border dark:bg-slate-800/50 dark:hover:border-primary/40",
+                    : !isModeAllowed("custom")
+                      ? "border-slate-300/80 bg-slate-50/70 opacity-75 hover:border-amber-400/60 dark:border-dark-border dark:bg-slate-900/40"
+                      : "border-slate-300 bg-white hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md dark:border-dark-border dark:bg-slate-800/50 dark:hover:border-primary/40",
                 )}
               >
                 <div className='mb-3 flex items-center justify-between gap-3'>
@@ -266,11 +286,15 @@ export const SystemSettings: React.FC = () => {
                   >
                     <SlidersHorizontal size={16} aria-hidden='true' />
                   </span>
-                  {selectedMode === "custom" && (
+                  {selectedMode === "custom" ? (
                     <span className='rounded-full bg-primary p-1 text-white'>
                       <Check size={14} aria-hidden='true' />
                     </span>
-                  )}
+                  ) : !isModeAllowed("custom") ? (
+                    <span className='inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'>
+                      <Lock size={10} aria-hidden='true' /> Upgrade
+                    </span>
+                  ) : null}
                 </div>
                 <p className='text-sm font-bold text-slate-900 dark:text-slate-100'>Custom</p>
                 <p className='mt-1 text-xs text-slate-500'>Hand-pick capabilities for hybrid shops</p>

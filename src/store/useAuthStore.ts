@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { Staff } from "../types";
+import type { PermissionRules, Staff } from "../types";
 
 interface AuthState {
   currentStaff: Staff | null;
+  permissionRules: PermissionRules | null;
   isAuthenticated: boolean;
   cloudToken: string | null;
   storeId: string;
@@ -12,6 +13,7 @@ interface AuthState {
   // Traditional PIN login (local)
   login: (pin: string) => Promise<boolean>;
   enrollOwner: (name: string, pin: string, confirmPin: string) => Promise<boolean>;
+  refreshPermissions: () => Promise<void>;
   
   // New Cloud Login (SaaS)
   cloudLogin: (email: string, pass: string) => Promise<boolean>;
@@ -26,6 +28,7 @@ export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
       currentStaff: null,
+      permissionRules: null,
       isAuthenticated: false,
       cloudToken: null,
       storeId: 'default',
@@ -60,12 +63,24 @@ export const useAuthStore = create<AuthState>()(
         }
       },
 
+      refreshPermissions: async () => {
+        if (!window.electronAPI?.permissions?.getMyRules) return;
+        try {
+          const data = await window.electronAPI.permissions.getMyRules();
+          if (data?.rules) {
+            set({ permissionRules: data.rules });
+          }
+        } catch {
+          // ignore if unauthenticated
+        }
+      },
+
       login: async (pin: string) => {
         set({ isLoading: true, error: null });
         try {
           const result = await window.electronAPI.auth.login({ pin });
           if (!result.success) {
-            const message = result.error.code === "PIN_LOCKED"
+            const message = result.error.code === "PIN_LOCKED" || result.error.code === "LICENSE_EXPIRED_OWNER_ONLY"
               ? result.error.message
               : `Invalid PIN${Number.isInteger(result.error.attemptsRemaining) ? `. ${result.error.attemptsRemaining} attempts remaining.` : "."}`;
             set({ error: message, isLoading: false });
@@ -73,6 +88,7 @@ export const useAuthStore = create<AuthState>()(
           }
           const session = result.session;
           set({ currentStaff: session, storeId: session.storeId, isAuthenticated: true, isLoading: false });
+          void get().refreshPermissions();
           return true;
         } catch (_err) {
           set({ error: "Local authentication failed", isLoading: false });
@@ -85,6 +101,7 @@ export const useAuthStore = create<AuthState>()(
         try {
           const session = await window.electronAPI.auth.enrollOwner({ name, pin, confirmPin });
           set({ currentStaff: session, storeId: session.storeId, isAuthenticated: true, isLoading: false });
+          void get().refreshPermissions();
           return true;
         } catch (err) {
           const message = err instanceof Error && err.message.includes("confirmation")
@@ -97,7 +114,7 @@ export const useAuthStore = create<AuthState>()(
 
       logout: () => {
         void window.electronAPI.auth.logout().catch(() => undefined);
-        set({ currentStaff: null, isAuthenticated: false });
+        set({ currentStaff: null, permissionRules: null, isAuthenticated: false });
       },
 
       hasPermission: (action): boolean => {

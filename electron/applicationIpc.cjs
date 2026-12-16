@@ -18,6 +18,7 @@ const { BackupError, encryptBackup, decryptBackup, validateRestoredDb } = requir
 const shiftService = require("./shiftService.cjs");
 const permissionService = require("./permissionService.cjs");
 const phoneScannerService = require("./phoneScannerService.cjs");
+const { isModeAllowedByLicense } = require("./licenseCrypto.cjs");
 
 const BUSINESS_TYPES = ["textile", "grocery", "icecream", "electronics", "pharmacy", "bakery", "restaurant", "general"];
 // Canonical capability/mode ids live in src/config/businessModes.ts (the UI's single source of
@@ -209,7 +210,7 @@ function registerApplicationIpc({
     if (result.allowed) return { approver: null };
     const approver = await findOverrideApprover(overridePin, session, check);
     if (approver) return { approver, denial: result };
-    throw new SecurityError("PERMISSION_LIMIT", result.message, { action: result.action, denial: result });
+    throw new SecurityError("PERMISSION_LIMIT", `[PERMISSION_LIMIT] ${result.message}`, { action: result.action, denial: result });
   }
 
   async function auditOverride(session, approver, action, entityType, entityId, details) {
@@ -281,6 +282,17 @@ function registerApplicationIpc({
   }, async ({ event, payload }) => {
     try {
       const session = await sessionManager.login(event.sender.id, payload);
+      const licenseStatus = typeof getLicenseStatus === "function" ? await getLicenseStatus() : null;
+      if (licenseStatus?.status === "expired" && licenseStatus?.ownerOnly && session.role !== "owner") {
+        await sessionManager.logout(event.sender.id);
+        return {
+          success: false,
+          error: {
+            code: "LICENSE_EXPIRED_OWNER_ONLY",
+            message: "License expired past grace period. Only the Store Owner can sign in to renew the license.",
+          },
+        };
+      }
       return { success: true, session };
     } catch (error) {
       if (error instanceof SecurityError && ["INVALID_PIN", "PIN_LOCKED"].includes(error.code)) {
@@ -338,6 +350,13 @@ function registerApplicationIpc({
       customCapabilities,
     };
   }, async ({ payload }) => {
+    const licenseStatus = typeof getLicenseStatus === "function" ? await getLicenseStatus() : null;
+    if (licenseStatus && Array.isArray(licenseStatus.modes) && !isModeAllowedByLicense(payload.businessMode, licenseStatus)) {
+      return {
+        success: false,
+        error: `Your current ${licenseStatus.plan || "active"} plan does not include this business mode. Upgrade your license in Settings → License.`,
+      };
+    }
     const sql = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP";
     await db.transaction([
       { sql, params: ["business_type", payload.businessType] },
@@ -362,6 +381,13 @@ function registerApplicationIpc({
       defaultTaxRate: readNumber(payload.defaultTaxRate ?? 0, "defaultTaxRate", { min: 0, max: 100 }),
     };
   }, async ({ payload }) => {
+    const licenseStatus = typeof getLicenseStatus === "function" ? await getLicenseStatus() : null;
+    if (licenseStatus && Array.isArray(licenseStatus.modes) && !isModeAllowedByLicense(payload.businessMode, licenseStatus)) {
+      return {
+        success: false,
+        error: `Your current ${licenseStatus.plan || "active"} plan does not include this business mode. Upgrade your license in Settings → License.`,
+      };
+    }
     const sql = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP";
     await db.transaction([
       { sql, params: ["tax_enabled", payload.taxEnabled ? "true" : "false"] },
@@ -707,10 +733,12 @@ function registerApplicationIpc({
     return result;
   });
 
-  router.secure("inventory:adjustStock", "inventory:manage", (payload) => { assertExactKeys(payload, ["productId", "adjustment", "reason"]); return { productId: id(payload.productId, "productId"), adjustment: readNumber(payload.adjustment, "adjustment", { min: -1_000_000, max: 1_000_000 }), reason: optionalString(payload.reason, "reason", 500) }; }, async ({ payload, session }) => {
+  router.secure("inventory:adjustStock", "inventory:manage", (payload) => { assertExactKeys(payload, ["productId", "adjustment", "reason", "overridePin"]); return { productId: id(payload.productId, "productId"), adjustment: readNumber(payload.adjustment, "adjustment", { min: -1_000_000, max: 1_000_000 }), reason: optionalString(payload.reason, "reason", 500), overridePin: payload.overridePin ? validatePin(payload.overridePin, "overridePin") : null }; }, async ({ payload, session }) => {
+    const { approver } = await authorizeWithOverride({ session, overridePin: payload.overridePin, check: (rules) => permissionService.checkBoolean(rules, "canAdjustStock", "stock_adjust") });
     const product = await db.get("SELECT stock FROM products WHERE id=? AND store_id=?", [payload.productId, session.storeId]); if (!product) throw new Error("Product not found");
     const previousStock = Number(product.stock || 0); const newStock = Math.max(0, previousStock + payload.adjustment); const logId = crypto.randomUUID();
     await db.transaction([{ sql: "UPDATE products SET stock=? WHERE id=? AND store_id=?", params: [newStock, payload.productId, session.storeId] }, { sql: "INSERT INTO inventory_logs (id,store_id,product_id,action_type,quantity,previous_stock,current_stock,reason,staff_id) VALUES (?,?,?,?,?,?,?,?,?)", params: [logId, session.storeId, payload.productId, payload.adjustment >= 0 ? "STOCK_IN" : "STOCK_OUT", Math.abs(payload.adjustment), previousStock, newStock, payload.reason, session.id] }]);
+    await auditOverride(session, approver, "stock_adjust", "product", payload.productId, { adjustment: payload.adjustment });
     await queueOperation(db, session.storeId, "INVENTORY_ADJUST", logId, { id: logId, product_id: payload.productId, action_type: payload.adjustment >= 0 ? "STOCK_IN" : "STOCK_OUT", quantity: Math.abs(payload.adjustment), previous_stock: previousStock, current_stock: newStock, reason: payload.reason, staff_id: session.id }); return { success: true, previousStock, newStock, logId };
   });
 
@@ -958,11 +986,90 @@ function registerApplicationIpc({
     );
     return { success: true, id: payload.id, rules };
   });
-  router.secure("staff:create", "staff:manage", (payload) => { assertExactKeys(payload, ["name", "pin", "role"]); return { name: readString(payload.name, "name", { min: 2, max: 80 }), pin: validatePin(payload.pin), role: readEnum(payload.role, "role", STAFF_ROLES) }; }, async ({ payload, session }) => { const rows = await db.all("SELECT pin,pin_hash FROM staff WHERE store_id=? OR store_id='default'", [session.storeId]); if (rows.some((row) => verifyPin(payload.pin, row.pin_hash) || (!row.pin_hash && row.pin === payload.pin))) return { success: false, error: "A staff member with this PIN already exists." }; const staffId = crypto.randomUUID(); await db.run("INSERT INTO staff (id,store_id,name,pin,pin_hash,role,status,requires_pin_setup) VALUES (?,?,?,'',?,?,'active',0)", [staffId, session.storeId, payload.name, hashPin(payload.pin), payload.role]); return { success: true, id: staffId }; });
+  router.authenticated("permissions:getMyRules", emptyPayload, async ({ session }) => {
+    const { staff, rules } = await staffRules(session.id, session.storeId);
+    let permissionSetName = null;
+    if (staff?.permission_set_id) {
+      const setRow = await db.get("SELECT name FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [staff.permission_set_id, session.storeId]);
+      permissionSetName = setRow?.name || null;
+    }
+    return {
+      staffId: session.id,
+      role: session.role,
+      permissionSetId: staff?.permission_set_id || null,
+      permissionSetName,
+      rules,
+    };
+  });
+  router.secure("permissions:createSet", "staff:manage", (payload) => {
+    assertExactKeys(payload, ["name", "rules"]);
+    assertPlainObject(payload.rules, "rules");
+    return { name: readString(payload.name, "name", { min: 2, max: 60 }), rules: payload.rules };
+  }, async ({ payload, session }) => {
+    let rules;
+    try {
+      rules = permissionService.normalizeRules(payload.rules, permissionService.defaultRulesForRole("cashier"));
+    } catch (error) {
+      return { success: false, error: error.message, code: error.code || "INVALID_PERMISSION_RULES" };
+    }
+    const existing = await db.get("SELECT id FROM permission_sets WHERE lower(name)=lower(?) AND (store_id=? OR store_id='default')", [payload.name, session.storeId]);
+    if (existing) return { success: false, error: "A permission set with this name already exists." };
+    const setId = crypto.randomUUID();
+    await db.run(
+      "INSERT INTO permission_sets (id, store_id, name, rules_json, is_system) VALUES (?, ?, ?, ?, 0)",
+      [setId, session.storeId, payload.name, JSON.stringify(rules)],
+    );
+    await db.run(
+      "INSERT INTO audit_logs (id,store_id,staff_id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?,?,?)",
+      [crypto.randomUUID(), session.storeId, session.id, "permission.set_created", "permission_set", setId, JSON.stringify({ name: payload.name, rules })],
+    );
+    return { success: true, set: { id: setId, storeId: session.storeId, name: payload.name, rules, isSystem: false } };
+  });
+  router.secure("permissions:deleteSet", "staff:manage", (payload) => {
+    assertExactKeys(payload, ["id"]);
+    return { id: id(payload.id, "id") };
+  }, async ({ payload, session }) => {
+    const set = await db.get("SELECT * FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
+    if (!set) return { success: false, error: "Permission set not found." };
+    if (set.is_system === 1) return { success: false, error: "System permission sets cannot be deleted." };
+    await db.transaction([
+      { sql: "UPDATE staff SET permission_set_id = NULL WHERE permission_set_id = ? AND (store_id=? OR store_id='default')", params: [payload.id, session.storeId] },
+      { sql: "DELETE FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default') AND is_system = 0", params: [payload.id, session.storeId] },
+      { sql: "INSERT INTO audit_logs (id,store_id,staff_id,action,entity_type,entity_id,details_json) VALUES (?,?,?,?,?,?,?)", params: [crypto.randomUUID(), session.storeId, session.id, "permission.set_deleted", "permission_set", payload.id, JSON.stringify({ name: set.name })] },
+    ]);
+    return { success: true };
+  });
+  router.secure("staff:create", "staff:manage", (payload) => { assertExactKeys(payload, ["name", "pin", "role", "permissionSetId"]); return { name: readString(payload.name, "name", { min: 2, max: 80 }), pin: validatePin(payload.pin), role: readEnum(payload.role, "role", STAFF_ROLES), permissionSetId: payload.permissionSetId ? id(payload.permissionSetId, "permissionSetId") : null }; }, async ({ payload, session }) => {
+    const licenseStatus = typeof getLicenseStatus === "function" ? await getLicenseStatus() : null;
+    if (Number.isSafeInteger(licenseStatus?.maxStaff)) {
+      const countRow = await db.get("SELECT COUNT(*) AS count FROM staff WHERE status='active' AND (store_id=? OR store_id='default')", [session.storeId]);
+      if (Number(countRow?.count || 0) >= licenseStatus.maxStaff) {
+        return { success: false, error: `Your ${licenseStatus.plan || "current"} plan allows up to ${licenseStatus.maxStaff} active staff members. Upgrade your license to add more.` };
+      }
+    }
+    if (payload.permissionSetId) {
+      const set = await db.get("SELECT id FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [payload.permissionSetId, session.storeId]);
+      if (!set) return { success: false, error: "Permission set not found." };
+    }
+    const rows = await db.all("SELECT pin,pin_hash FROM staff WHERE store_id=? OR store_id='default'", [session.storeId]);
+    if (rows.some((row) => verifyPin(payload.pin, row.pin_hash) || (!row.pin_hash && row.pin === payload.pin))) return { success: false, error: "A staff member with this PIN already exists." };
+    const staffId = crypto.randomUUID();
+    await db.run("INSERT INTO staff (id,store_id,name,pin,pin_hash,role,status,requires_pin_setup,permission_set_id) VALUES (?,?,?,'',?,?,'active',0,?)", [staffId, session.storeId, payload.name, hashPin(payload.pin), payload.role, payload.permissionSetId]);
+    return { success: true, id: staffId };
+  });
   router.secure("staff:update", "staff:manage", (payload) => { assertExactKeys(payload, ["id", "name", "pin", "role", "status", "permissionSetId"]); return { id: id(payload.id), name: readString(payload.name, "name", { min: 2, max: 80 }), pin: payload.pin ? validatePin(payload.pin) : null, role: readEnum(payload.role, "role", STAFF_ROLES), status: readEnum(payload.status, "status", STAFF_STATUSES), permissionSetId: payload.permissionSetId === undefined ? undefined : (payload.permissionSetId ? id(payload.permissionSetId, "permissionSetId") : null) }; }, async ({ payload, session }) => {
     if (payload.id === session.id && (payload.status !== "active" || !["owner", "admin"].includes(payload.role))) return { success: false, error: "You cannot remove your own administrative access." };
-    const existing = await db.get("SELECT id,permission_set_id FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
+    const existing = await db.get("SELECT id,status,permission_set_id FROM staff WHERE id=? AND (store_id=? OR store_id='default')", [payload.id, session.storeId]);
     if (!existing) return { success: false, error: "Staff member not found." };
+    if (existing.status !== "active" && payload.status === "active") {
+      const licenseStatus = typeof getLicenseStatus === "function" ? await getLicenseStatus() : null;
+      if (Number.isSafeInteger(licenseStatus?.maxStaff)) {
+        const countRow = await db.get("SELECT COUNT(*) AS count FROM staff WHERE status='active' AND (store_id=? OR store_id='default')", [session.storeId]);
+        if (Number(countRow?.count || 0) >= licenseStatus.maxStaff) {
+          return { success: false, error: `Your ${licenseStatus.plan || "current"} plan allows up to ${licenseStatus.maxStaff} active staff members.` };
+        }
+      }
+    }
     const permissionSetId = payload.permissionSetId === undefined ? existing.permission_set_id : payload.permissionSetId;
     if (permissionSetId) {
       const set = await db.get("SELECT id FROM permission_sets WHERE id=? AND (store_id=? OR store_id='default')", [permissionSetId, session.storeId]);
@@ -1023,7 +1130,7 @@ function registerApplicationIpc({
   });
 
   router.public("license:getStatus", emptyPayload, () => getLicenseStatus());
-  router.secure("license:activate", "license:manage", (payload) => { assertExactKeys(payload, ["key"]); return { key: readString(payload.key, "key", { min: 4, max: 256 }) }; }, async ({ payload }) => { const result = await activateLicense(payload.key); if (result.success) log.info("License activated"); else log.warn("License activation failed:", result.error); return result; });
+  router.secure("license:activate", "license:manage", (payload) => { assertExactKeys(payload, ["key"]); return { key: readString(payload.key, "key", { min: 4, max: 4_096 }) }; }, async ({ payload, session }) => { const result = await activateLicense(payload.key, { activeStoreId: session.storeId, actorStaffId: session.id }); if (result.success) log.info("License activated"); else log.warn("License activation failed:", result.error); return result; });
   router.secure("system:getInfo", "settings:view", emptyPayload, () => ({ appVersion: app.getVersion(), electronVersion: process.versions.electron, nodeVersion: process.versions.node, platform: `${os.type()} ${os.release()}`, arch: os.arch(), logFilePath: getLogFilePath(), userDataPath: app.getPath("userData") }));
   router.secure("system:openLogFile", "settings:view", emptyPayload, () => shell.openPath(getLogFilePath()));
   router.secure("update:install", "system:update", emptyPayload, () => { if (app.isPackaged) require("./updater.cjs").installUpdate(); });

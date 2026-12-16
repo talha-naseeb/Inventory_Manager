@@ -1,24 +1,12 @@
-import type { Staff } from "./index";
+import type { LicenseStatus, PermissionRules, PermissionSet, Staff } from "./index";
 
 export {};
 
 type Result = { success: boolean; error?: string; [key: string]: unknown };
-type PermissionRules = {
-  discountMaxPercent: number | null;
-  discountMaxAmountMinor: number | null;
-  refundMaxAmountMinor: number | null;
-  canComp: boolean;
-  canVoid: boolean;
-  canOpenDrawer: boolean;
-  canEditPrice: boolean;
-  canViewCost: boolean;
-  canAdjustStock: boolean;
-};
-type PermissionSet = { id: string; storeId: string; name: string; rules: PermissionRules; isSystem: boolean };
 type DesktopSession = Staff & { storeId: string };
 type LoginResult =
   | { success: true; session: DesktopSession }
-  | { success: false; error: { code: "INVALID_PIN" | "PIN_LOCKED"; message: string; retryAfterMs?: number; attemptsRemaining?: number } };
+  | { success: false; error: { code: "INVALID_PIN" | "PIN_LOCKED" | "LICENSE_EXPIRED_OWNER_ONLY"; message: string; retryAfterMs?: number; attemptsRemaining?: number } };
 
 declare global {
   interface ElectronAPI {
@@ -62,7 +50,7 @@ declare global {
     };
     returns: { create: (payload: any) => Promise<Result> };
     exchanges: { finalize: (payload: any) => Promise<Result> };
-    inventory: { adjustStock: (payload: { productId: string; adjustment: number; reason?: string }) => Promise<Result> };
+    inventory: { adjustStock: (payload: { productId: string; adjustment: number; reason?: string; overridePin?: string }) => Promise<Result> };
     reports: {
       getDashboardStats: (payload: { startDate?: string; endDate?: string }) => Promise<any>;
       getSalesTrend: (payload: { startDate?: string; endDate?: string }) => Promise<any[]>;
@@ -82,13 +70,16 @@ declare global {
     };
     staff: {
       list: () => Promise<Staff[]>;
-      create: (payload: { name: string; pin: string; role: string }) => Promise<Result>;
+      create: (payload: { name: string; pin: string; role: string; permissionSetId?: string | null }) => Promise<Result>;
       update: (payload: { id: string; name: string; pin?: string; role: string; status: string; permissionSetId?: string | null }) => Promise<Result>;
       delete: (payload: { id: string }) => Promise<Result>;
     };
     permissions: {
+      getMyRules: () => Promise<{ staffId: string; role: Staff["role"]; permissionSetId: string | null; permissionSetName: string | null; rules: PermissionRules }>;
       listSets: () => Promise<PermissionSet[]>;
       updateSet: (payload: { id: string; rules: PermissionRules }) => Promise<Result>;
+      createSet: (payload: { name: string; rules: PermissionRules }) => Promise<Result & { set?: PermissionSet }>;
+      deleteSet: (payload: { id: string }) => Promise<Result>;
     };
     files: { selectProductImage: () => Promise<string | null> };
     database: {
@@ -129,7 +120,22 @@ declare global {
       getSession: () => Promise<any>;
     };
     system: { getInfo: () => Promise<any>; openLogFile: () => Promise<any> };
-    license: { getStatus: () => Promise<any>; activate: (key: string) => Promise<{ success: boolean; expiresAt?: string; error?: string }> };
+    license: {
+      getStatus: () => Promise<LicenseStatus>;
+      activate: (key: string) => Promise<{
+        success: boolean;
+        status?: string;
+        plan?: string;
+        modes?: string[];
+        maxStaff?: number | null;
+        maxTerminals?: number | null;
+        storeId?: string | null;
+        expiresAt?: string | null;
+        keyId?: string;
+        terminalFingerprint?: string;
+        error?: string;
+      }>;
+    };
     scanner?: {
       startPhone: () => Promise<{ active: boolean; ip: string; port: number; url: string }>;
       stopPhone: () => Promise<{ active: boolean }>;

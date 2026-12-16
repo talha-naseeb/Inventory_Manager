@@ -77,8 +77,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     delete: (payload) => call("staff:delete", payload),
   },
   permissions: {
+    getMyRules: () => callEmpty("permissions:getMyRules"),
     listSets: () => callEmpty("permissions:listSets"),
     updateSet: (payload) => call("permissions:updateSet", payload),
+    createSet: (payload) => call("permissions:createSet", payload),
+    deleteSet: (payload) => call("permissions:deleteSet", payload),
   },
   files: { selectProductImage: () => callEmpty("files:selectProductImage") },
   database: {

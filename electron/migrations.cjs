@@ -665,6 +665,38 @@ async function runMigrations(db) {
         await ensureColumn(db, "order_items", "variant_id", "TEXT");
         await ensureColumn(db, "order_items", "variant_label", "TEXT");
       }
+    },
+    {
+      name: "022_license_and_pin_lockouts",
+      up: async (db) => {
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS license (
+            id TEXT PRIMARY KEY,
+            key TEXT UNIQUE NOT NULL,
+            plan TEXT DEFAULT 'basic',
+            activated_at TEXT,
+            expires_at TEXT,
+            grace_until TEXT,
+            status TEXT DEFAULT 'active'
+          )
+        `);
+        await ensureColumn(db, "license", "payload_json", "TEXT");
+        await ensureColumn(db, "license", "modes_json", "TEXT");
+        await ensureColumn(db, "license", "max_terminals", "INTEGER");
+        await ensureColumn(db, "license", "max_staff", "INTEGER");
+        await ensureColumn(db, "license", "store_id", "TEXT");
+        await ensureColumn(db, "license", "key_id", "TEXT");
+        await ensureColumn(db, "license", "terminal_fingerprint", "TEXT");
+
+        await db.run(`
+          CREATE TABLE IF NOT EXISTS pin_lockouts (
+            client_key TEXT PRIMARY KEY,
+            failures INTEGER NOT NULL DEFAULT 0,
+            locked_until INTEGER NOT NULL DEFAULT 0,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+      }
     }
   ];
 

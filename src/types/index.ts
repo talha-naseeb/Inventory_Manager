@@ -205,7 +205,56 @@ export interface Staff {
   pin: string;
   role: "owner" | "admin" | "manager" | "cashier";
   permissions?: string;
+  permissionSetId?: string | null;
   status: "active" | "inactive";
+}
+
+export interface PermissionRules {
+  discountMaxPercent: number | null;
+  discountMaxAmountMinor: number | null;
+  refundMaxAmountMinor: number | null;
+  canComp: boolean;
+  canVoid: boolean;
+  canOpenDrawer: boolean;
+  canEditPrice: boolean;
+  canViewCost: boolean;
+  canAdjustStock: boolean;
+}
+
+export interface PermissionSet {
+  id: string;
+  storeId: string;
+  name: string;
+  rules: PermissionRules;
+  isSystem: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface LicenseStatus {
+  status: "active" | "grace" | "expired";
+  ownerOnly?: boolean;
+  clockTampered?: boolean;
+  tampered?: boolean;
+  storeMismatch?: boolean;
+  daysLeft: number | null;
+  terminalFingerprint?: string | null;
+  plan?: string;
+  modes?: string[];
+  maxStaff?: number | null;
+  maxTerminals?: number | null;
+  storeId?: string | null;
+  keyId?: string | null;
+  license: {
+    key: string;
+    plan: string;
+    activated_at: string | null;
+    expires_at: string | null;
+    grace_until?: string | null;
+    modes?: string[];
+    max_staff?: number | null;
+    max_terminals?: number | null;
+  } | null;
 }
 
 export interface ActivityLog {

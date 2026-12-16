@@ -4,6 +4,8 @@ import { Button } from "../ui/Button";
 import { useThemeStore } from "../../store/useThemeStore";
 import { dbService } from "../../services/database";
 import { cn } from "../../lib/utils";
+import { OverridePinModal } from "./OverridePinModal";
+import { formatIpcError, isPermissionLimitError } from "../../lib/permissionErrors";
 import type { Shift, ShiftSummary } from "../../types";
 
 interface ShiftModalProps {
@@ -29,6 +31,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
   const [closedReport, setClosedReport] = useState<ShiftSummary | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string | null>(null);
 
   const loadSummary = useCallback(async (shiftId: string) => {
     try {
@@ -43,6 +46,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
+    setOverrideReason(null);
     setClosedReport(null);
     setEventAmount("");
     setEventReason("");
@@ -64,11 +68,11 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isLoading) onClose();
+      if (e.key === "Escape" && !isLoading && !overrideReason) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isLoading, onClose]);
+  }, [isOpen, isLoading, overrideReason, onClose]);
 
   if (!isOpen) return null;
 
@@ -92,8 +96,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
     }
   };
 
-  const handleAddEvent = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitDrawerEvent = async (overridePin?: string) => {
     if (!activeShift) return;
     setErrorMsg(null);
     const amt = parseFloat(eventAmount);
@@ -103,15 +106,26 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
     }
     setIsLoading(true);
     try {
-      await dbService.addShiftDrawerEvent(activeShift.id, eventType, amt, eventReason.trim() || undefined);
+      await dbService.addShiftDrawerEvent(activeShift.id, eventType, amt, eventReason.trim() || undefined, overridePin);
+      setOverrideReason(null);
       setEventAmount("");
       setEventReason("");
       await loadSummary(activeShift.id);
     } catch (err: any) {
-      setErrorMsg(err?.message || "Could not record cash drawer event.");
+      if (!overridePin && isPermissionLimitError(err)) {
+        setOverrideReason(formatIpcError(err, "Opening the cash drawer requires manager approval."));
+        return;
+      }
+      if (overridePin) throw err;
+      setErrorMsg(formatIpcError(err, "Could not record cash drawer event."));
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleAddEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitDrawerEvent();
   };
 
   const handleCloseShift = async () => {
@@ -401,6 +415,13 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({ isOpen, onClose, activeS
           )}
         </div>
       </div>
+      <OverridePinModal
+        isOpen={Boolean(overrideReason)}
+        reason={overrideReason || ""}
+        actionLabel='Approve Drawer Event'
+        onCancel={() => setOverrideReason(null)}
+        onConfirm={(pin) => submitDrawerEvent(pin)}
+      />
     </div>
   );
 };

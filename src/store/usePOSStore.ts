@@ -57,7 +57,7 @@ interface POSState {
   getExchangeTotals: () => ExchangeTotals;
   completeOrder: (
     paymentMethod: string,
-    options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[] },
+    options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[]; overridePin?: string },
   ) => Promise<string>;
 }
 
@@ -240,7 +240,7 @@ export const usePOSStore = create<POSState>()(
           };
         },
 
-        completeOrder: async (paymentMethod: string, options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[] }) => {
+        completeOrder: async (paymentMethod: string, options?: { balanceOutcome?: ExchangeBalanceOutcome; payments?: OrderPayment[]; overridePin?: string }) => {
           const { cart, customerName, customerId, storeCredit, exchangeDraft, discountType, discountValue, isTaxEnabled } = get();
           const orderId = crypto.randomUUID();
 
@@ -258,6 +258,7 @@ export const usePOSStore = create<POSState>()(
               discountType,
               discountValue,
               taxEnabled: isTaxEnabled,
+              ...(options?.overridePin ? { overridePin: options.overridePin } : {}),
             });
             if (!result?.success) throw new Error(result?.error || "Exchange finalization failed");
             get().clearCart();
@@ -277,6 +278,7 @@ export const usePOSStore = create<POSState>()(
             storeCreditUsed: storeCredit,
             items: cart,
             ...(options?.payments && options.payments.length > 0 ? { payments: options.payments } : {}),
+            ...(options?.overridePin ? { overridePin: options.overridePin } : {}),
           };
 
           await dbService.createOrder(orderData);
