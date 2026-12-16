@@ -226,7 +226,7 @@ class SyncManager {
       });
       return { ...activated, requiresEmailConfirmation: false };
     } catch (err) {
-      log.error("SyncManager: Cloud sign-up failed", err);
+      log.warn(`SyncManager: Cloud sign-up failed: ${err.message}`);
       return { success: false, error: err.message };
     }
   }
@@ -297,7 +297,7 @@ class SyncManager {
         storeName,
       });
     } catch (err) {
-      log.error("SyncManager: Cloud sign-in failed", err);
+      log.warn(`SyncManager: Cloud sign-in failed: ${err.message}`);
       return { success: false, error: err.message };
     }
   }
