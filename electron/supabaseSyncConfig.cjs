@@ -1,3 +1,17 @@
+const DEFAULT_SUPABASE_URL =
+  process.env.SUPABASE_URL || "https://agxfimarluypjsxsxemw.supabase.co";
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  "sb_publishable_iBZZJOwJvKUogmY6oDzIUw_CDjyqqNE";
+
+function resolveDefaultSyncConfig() {
+  return {
+    url: DEFAULT_SUPABASE_URL,
+    key: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+  };
+}
+
 function decodeJwtPayload(key) {
   if (typeof key !== "string") return null;
   const parts = key.split(".");
@@ -11,6 +25,7 @@ function decodeJwtPayload(key) {
 }
 
 function isServiceRoleKey(key) {
+  if (typeof key === "string" && key.trim().startsWith("sb_secret_")) return true;
   const payload = decodeJwtPayload(key);
   return payload?.role === "service_role";
 }
@@ -83,9 +98,12 @@ function normalizeSyncSettings({ url, key, currentKey }) {
 }
 
 module.exports = {
+  DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+  DEFAULT_SUPABASE_URL,
   decodeJwtPayload,
   isServiceRoleKey,
   normalizeStoreActivation,
   normalizeStoreId,
   normalizeSyncSettings,
+  resolveDefaultSyncConfig,
 };

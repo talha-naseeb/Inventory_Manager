@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { motion } from "framer-motion";
-import { Cloud, CheckCircle, AlertTriangle, RefreshCw, Eye, EyeOff, Zap, Database } from "lucide-react";
+import { Cloud, CheckCircle, AlertTriangle, RefreshCw, Eye, EyeOff, Zap, Database, ChevronDown, ChevronUp, LogIn, UserPlus, LogOut } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 import { cn } from "../../lib/utils";
+import { useThemeStore } from "../../store/useThemeStore";
 
 const SUPABASE_SQL = `-- Inventory Manager POS Supabase setup
 -- Use only a publishable/anon key in the desktop app. Service-role keys must never be used.
@@ -260,8 +261,49 @@ as $$
   );
 $$;
 
-revoke all on function public.user_has_store_access(text) from public;
+revoke all on function public.user_has_store_access(text) from public, anon;
 grant execute on function public.user_has_store_access(text) to authenticated;
+
+create or replace function public.bootstrap_tenant_store(p_store_name text default null)
+returns table (store_id text, store_name text, role text)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_store_id text;
+  v_store_name text;
+  v_role text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required';
+  end if;
+
+  select sm.store_id, s.name, sm.role
+    into v_store_id, v_store_name, v_role
+  from public.store_members sm
+  join public.stores s on s.id = sm.store_id
+  where sm.user_id = v_uid
+  order by sm.created_at asc
+  limit 1;
+
+  if v_store_id is not null then
+    return query select v_store_id, v_store_name, v_role;
+    return;
+  end if;
+
+  v_store_id := 'store-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 12);
+  v_store_name := coalesce(nullif(trim(p_store_name), ''), 'My Store');
+
+  insert into public.stores (id, name, status) values (v_store_id, v_store_name, 'active');
+  insert into public.store_members (store_id, user_id, role) values (v_store_id, v_uid, 'owner');
+  return query select v_store_id, v_store_name, 'owner'::text;
+end;
+$$;
+
+revoke all on function public.bootstrap_tenant_store(text) from public, anon;
+grant execute on function public.bootstrap_tenant_store(text) to authenticated;
 
 alter table stores enable row level security;
 alter table store_members enable row level security;
@@ -348,14 +390,20 @@ create policy "audit_logs_store_access" on audit_logs for all to authenticated u
 -- insert into store_members (store_id, user_id, role) values ('store-a', '<auth-user-uuid>', 'owner');`;
 
 export const CloudSyncSettings: React.FC = () => {
+  const { businessDetails } = useThemeStore();
+  const [authTab, setAuthTab] = useState<"signin" | "signup">("signin");
   const [supabaseUrl, setSupabaseUrl] = useState("");
   const [supabaseKey, setSupabaseKey] = useState("");
   const [cloudEmail, setCloudEmail] = useState("");
   const [cloudPassword, setCloudPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [signUpStoreName, setSignUpStoreName] = useState(businessDetails.name || "");
   const [activationStoreId, setActivationStoreId] = useState("");
   const [storeName, setStoreName] = useState("");
   const [userEmail, setUserEmail] = useState("");
+  const [usingDefaultServer, setUsingDefaultServer] = useState(true);
   const [showKey, setShowKey] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [isConfigured, setIsConfigured] = useState(false);
   const [isActivated, setIsActivated] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -375,6 +423,7 @@ export const CloudSyncSettings: React.FC = () => {
       if (window.electronAPI?.sync?.getSettings) {
         const settings = await window.electronAPI.sync.getSettings();
         setSupabaseUrl(settings.url || "");
+        setUsingDefaultServer(settings.usingDefaultServer ?? true);
         setIsConfigured(settings.isConfigured || false);
         setIsActivated(settings.isActivated || false);
         setIsAuthenticated(settings.isAuthenticated || false);
@@ -394,7 +443,7 @@ export const CloudSyncSettings: React.FC = () => {
     loadSettings();
   }, [loadSettings]);
 
-  const showMsg = (type: "success" | "error" | "info", text: string, duration = 4000) => {
+  const showMsg = (type: "success" | "error" | "info", text: string, duration = 5000) => {
     setMsg({ type, text });
     if (duration > 0) setTimeout(() => setMsg(null), duration);
   };
@@ -415,7 +464,7 @@ export const CloudSyncSettings: React.FC = () => {
         setIsConfigured(true);
         setSupabaseKey("");
         await loadSettings();
-        showMsg("success", "Supabase connected! Settings saved.");
+        showMsg("success", "Custom Supabase server saved.");
       } else {
         showMsg("error", result?.error || "Failed to save settings.");
       }
@@ -426,22 +475,21 @@ export const CloudSyncSettings: React.FC = () => {
     }
   };
 
-  const handleActivate = async () => {
-    if (!supabaseUrl.trim()) return showMsg("error", "Supabase URL is required before activation.");
-    if (!isConfigured && !supabaseKey.trim()) return showMsg("error", "Save a publishable/anon key before activation.");
-    if (!cloudEmail.trim()) return showMsg("error", "Cloud email is required.");
-    if (!cloudPassword) return showMsg("error", "Cloud password is required.");
-    if (!activationStoreId.trim()) return showMsg("error", "Pilot store ID is required.");
+  const handleSignIn = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!cloudEmail.trim()) return showMsg("error", "Email is required.");
+    if (!cloudPassword) return showMsg("error", "Password is required.");
 
     setActivating(true);
     setMsg(null);
     try {
       const result = await window.electronAPI.cloud.signIn({
-        url: supabaseUrl.trim(),
-        key: supabaseKey.trim(),
+        ...(supabaseUrl.trim() ? { url: supabaseUrl.trim() } : {}),
+        ...(supabaseKey.trim() ? { key: supabaseKey.trim() } : {}),
         email: cloudEmail.trim(),
         password: cloudPassword,
-        storeId: activationStoreId.trim(),
+        ...(activationStoreId.trim() ? { storeId: activationStoreId.trim() } : {}),
+        ...(signUpStoreName.trim() ? { storeName: signUpStoreName.trim() } : {}),
       });
       if (result?.success) {
         setCloudPassword("");
@@ -453,12 +501,55 @@ export const CloudSyncSettings: React.FC = () => {
         setIsConfigured(true);
         setSupabaseKey("");
         await loadSettings();
-        showMsg("success", `Activated ${result.storeName || result.storeId || "store"} for cloud sync.`);
+        showMsg("success", `Cloud sync enabled for ${result.storeName || result.storeId || "your store"}.`);
       } else {
-        showMsg("error", result?.error || "Store activation failed.");
+        showMsg("error", result?.error || "Cloud sign-in failed.");
       }
     } catch (err: any) {
-      showMsg("error", err.message || "Store activation failed.");
+      showMsg("error", err.message || "Cloud sign-in failed.");
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const handleSignUp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!cloudEmail.trim()) return showMsg("error", "Email is required.");
+    if (cloudPassword.length < 6) return showMsg("error", "Password must be at least 6 characters.");
+    if (cloudPassword !== confirmPassword) return showMsg("error", "Passwords do not match.");
+
+    setActivating(true);
+    setMsg(null);
+    try {
+      const result = await window.electronAPI.cloud.signUp({
+        ...(supabaseUrl.trim() ? { url: supabaseUrl.trim() } : {}),
+        ...(supabaseKey.trim() ? { key: supabaseKey.trim() } : {}),
+        email: cloudEmail.trim(),
+        password: cloudPassword,
+        storeName: signUpStoreName.trim() || businessDetails.name || "My Store",
+      });
+      if (result?.success) {
+        setCloudPassword("");
+        setConfirmPassword("");
+        if (result.requiresEmailConfirmation) {
+          setAuthTab("signin");
+          showMsg("info", result.message || "Account created! Check your email to confirm, then sign in.", 8000);
+        } else {
+          setIsActivated(true);
+          setIsAuthenticated(true);
+          setActivationStoreId(result.storeId || "");
+          setStoreName(result.storeName || "");
+          setUserEmail(result.userEmail || cloudEmail.trim());
+          setIsConfigured(true);
+          setSupabaseKey("");
+          await loadSettings();
+          showMsg("success", `Account created & cloud sync enabled for ${result.storeName || "your store"}.`);
+        }
+      } else {
+        showMsg("error", result?.error || "Could not create cloud account.");
+      }
+    } catch (err: any) {
+      showMsg("error", err.message || "Could not create cloud account.");
     } finally {
       setActivating(false);
     }
@@ -473,7 +564,7 @@ export const CloudSyncSettings: React.FC = () => {
         setIsAuthenticated(false);
         setUserEmail("");
         await loadSettings();
-        showMsg("success", "Cloud session signed out. Local POS remains available.");
+        showMsg("success", "Signed out of cloud sync. Local POS continues working offline.");
       } else {
         showMsg("error", result?.error || "Cloud sign-out failed.");
       }
@@ -490,7 +581,7 @@ export const CloudSyncSettings: React.FC = () => {
     try {
       const result = await window.electronAPI.sync.testConnection();
       if (result?.success) {
-        showMsg("success", "Connection successful! Supabase is reachable.");
+        showMsg("success", "Connection successful! Cloud sync is healthy.");
       } else {
         showMsg("error", `Connection failed: ${result?.error || "Unknown error"}`);
       }
@@ -509,7 +600,7 @@ export const CloudSyncSettings: React.FC = () => {
       setTimeout(async () => {
         const settings = await window.electronAPI.sync.getSettings();
         setPendingCount(settings.pendingCount || 0);
-        showMsg("success", "Sync triggered. Check pending count.");
+        showMsg("success", "Sync triggered. Pending queue refreshed.");
         setSyncing(false);
       }, 2000);
     } catch (err: any) {
@@ -538,21 +629,25 @@ export const CloudSyncSettings: React.FC = () => {
       <Card>
         <CardHeader>
           <div className="flex items-center gap-3">
-            <div className={cn("p-2 rounded-xl", isConfigured ? "bg-emerald-50 dark:bg-emerald-500/10" : "bg-slate-100 dark:bg-slate-800")}>
-              <Cloud size={20} className={isConfigured ? "text-emerald-600" : "text-slate-400"} />
+            <div className={cn("p-2 rounded-xl", isAuthenticated && isActivated ? "bg-emerald-50 dark:bg-emerald-500/10" : "bg-slate-100 dark:bg-slate-800")}>
+              <Cloud size={20} className={isAuthenticated && isActivated ? "text-emerald-600" : "text-slate-400"} />
             </div>
             <div className="flex-1">
-              <CardTitle>Supabase Cloud Sync</CardTitle>
-              <p className="text-xs text-slate-500 mt-0.5">Real-time sync of all sales, inventory, and customers to Supabase</p>
+              <CardTitle>Cloud Sync</CardTitle>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isAuthenticated && isActivated
+                  ? "Connected — your sales, inventory, and customers sync automatically"
+                  : "Sign in or create an account to back up and sync your shop across devices"}
+              </p>
             </div>
-            <span className={cn("inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold", isActivated && isAuthenticated ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400" : "bg-slate-100 text-slate-500")}>
-              {isActivated && isAuthenticated ? <><CheckCircle size={12} /> Activated</> : "Not Activated"}
+            <span className={cn("inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold", isActivated && isAuthenticated ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300")}>
+              {isActivated && isAuthenticated ? <><CheckCircle size={12} /> Connected</> : "Offline Only"}
             </span>
           </div>
         </CardHeader>
-        {isConfigured && (
+        {isAuthenticated && isActivated && (
           <CardContent>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl">
                 <p className="text-xs text-slate-500 font-medium">Pending Sync Items</p>
                 <p className={cn("text-2xl font-black mt-1", pendingCount > 0 ? "text-amber-600" : "text-emerald-600")}>
@@ -561,17 +656,19 @@ export const CloudSyncSettings: React.FC = () => {
                 <p className="text-xs text-slate-400 mt-0.5">{pendingCount === 0 ? "All synced" : "waiting to sync"}</p>
               </div>
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl flex flex-col justify-between">
-                <p className="text-xs text-slate-500 font-medium">Activated Store</p>
+                <p className="text-xs text-slate-500 font-medium">Synced Store</p>
                 <div className="flex items-center gap-2 mt-2">
-                  <span className={cn("w-2 h-2 rounded-full", isAuthenticated ? "bg-emerald-500 animate-pulse" : "bg-amber-500")} />
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">
-                    {storeName || activationStoreId || "Activation required"}
+                    {storeName || activationStoreId}
                   </span>
                 </div>
-                {userEmail && <p className="text-xs text-slate-400 mt-1 truncate">{userEmail}</p>}
+                <p className="text-xs text-slate-400 mt-1 truncate">
+                  {userEmail} {activationStoreId ? `· ${activationStoreId}` : ""}
+                </p>
               </div>
             </div>
-            <div className="flex gap-2 mt-4">
+            <div className="flex flex-wrap gap-2 mt-4">
               <Button variant="outline" size="sm" className="gap-2" onClick={handleTest} disabled={testing}>
                 {testing ? <RefreshCw size={14} className="animate-spin" /> : <Zap size={14} />}
                 Test Connection
@@ -580,7 +677,8 @@ export const CloudSyncSettings: React.FC = () => {
                 {syncing ? <RefreshCw size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                 Sync Now
               </Button>
-              <Button variant="outline" size="sm" className="gap-2" onClick={handleSignOut} disabled={activating || !isAuthenticated}>
+              <Button variant="outline" size="sm" className="gap-2 ml-auto text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10" onClick={handleSignOut} disabled={activating}>
+                <LogOut size={14} />
                 Sign Out Cloud
               </Button>
             </div>
@@ -588,144 +686,231 @@ export const CloudSyncSettings: React.FC = () => {
         )}
       </Card>
 
-      {/* Configuration */}
-      <Card>
-        <CardHeader>
-          <CardTitle>{isConfigured ? "Update Connection" : "Connect to Supabase"}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div>
-            <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Supabase Project URL</label>
-            <Input
-              value={supabaseUrl}
-              onChange={(e) => setSupabaseUrl(e.target.value)}
-              placeholder="https://xxxxxxxxxxxx.supabase.co"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              {isConfigured ? "New publishable/anon key (leave blank to keep current)" : "Supabase publishable/anon key"}
-            </label>
-            <div className="relative">
-              <Input
-                type={showKey ? "text" : "password"}
-                value={supabaseKey}
-                onChange={(e) => setSupabaseKey(e.target.value)}
-                placeholder={isConfigured ? "Enter new key to update" : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."}
-                className="pr-10"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey(!showKey)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-            <p className="text-[11px] text-slate-400 mt-1 px-1">Use a scoped publishable/anon key with Row Level Security policies. Service-role keys must never be used in this desktop app.</p>
-          </div>
-
-          {msg && (
-            <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={cn(
-                "flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-medium",
-                msg.type === "success" && "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30",
-                msg.type === "error" && "bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30",
-                msg.type === "info" && "bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/30",
-              )}
-            >
-              {msg.type === "success" ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
-              {msg.text}
-            </motion.div>
+      {msg && (
+        <motion.div
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={cn(
+            "flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-medium",
+            msg.type === "success" && "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30",
+            msg.type === "error" && "bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30",
+            msg.type === "info" && "bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/30",
           )}
+        >
+          {msg.type === "success" ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
+          {msg.text}
+        </motion.div>
+      )}
 
-          <Button onClick={handleSave} disabled={saving} className="w-full">
-            {saving ? <><RefreshCw size={16} className="animate-spin mr-2" /> Saving...</> : isConfigured ? "Update Connection" : "Connect to Supabase"}
-          </Button>
-        </CardContent>
-      </Card>
+      {/* Primary Login / Sign Up Card */}
+      {!isAuthenticated && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <CardTitle>{authTab === "signin" ? "Sign In to Cloud Sync" : "Create Cloud Account"}</CardTitle>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {authTab === "signin"
+                    ? "Enter your email and password — your store activates automatically."
+                    : "Sign up once to create your private cloud store and start syncing."}
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 self-start">
+                <button
+                  type="button"
+                  onClick={() => { setAuthTab("signin"); setMsg(null); }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer",
+                    authTab === "signin"
+                      ? "bg-white dark:bg-dark-surface text-primary shadow-sm"
+                      : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-200",
+                  )}
+                >
+                  <LogIn size={13} /> Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setAuthTab("signup"); setMsg(null); }}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer",
+                    authTab === "signup"
+                      ? "bg-white dark:bg-dark-surface text-primary shadow-sm"
+                      : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-200",
+                  )}
+                >
+                  <UserPlus size={13} /> Sign Up
+                </button>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {authTab === "signin" ? (
+              <form onSubmit={handleSignIn} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Email</label>
+                  <Input
+                    type="email"
+                    value={cloudEmail}
+                    onChange={(e) => setCloudEmail(e.target.value)}
+                    placeholder="owner@example.com"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Password</label>
+                  <Input
+                    type="password"
+                    value={cloudPassword}
+                    onChange={(e) => setCloudPassword(e.target.value)}
+                    placeholder="Your cloud password"
+                    required
+                  />
+                </div>
+                <Button type="submit" disabled={activating} className="w-full">
+                  {activating ? <><RefreshCw size={16} className="animate-spin mr-2" /> Signing In...</> : "Sign In & Activate Store"}
+                </Button>
+              </form>
+            ) : (
+              <form onSubmit={handleSignUp} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Store Name</label>
+                  <Input
+                    type="text"
+                    value={signUpStoreName}
+                    onChange={(e) => setSignUpStoreName(e.target.value)}
+                    placeholder="e.g. Downtown Boutique"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Email</label>
+                  <Input
+                    type="email"
+                    value={cloudEmail}
+                    onChange={(e) => setCloudEmail(e.target.value)}
+                    placeholder="owner@example.com"
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Password</label>
+                    <Input
+                      type="password"
+                      value={cloudPassword}
+                      onChange={(e) => setCloudPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Confirm Password</label>
+                    <Input
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
+                      required
+                    />
+                  </div>
+                </div>
+                <Button type="submit" disabled={activating} className="w-full">
+                  {activating ? <><RefreshCw size={16} className="animate-spin mr-2" /> Creating Account...</> : "Create Account & Enable Sync"}
+                </Button>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-      {/* Store Activation */}
+      {/* Advanced: Custom Server & Self-Hosting */}
       <Card>
-        <CardHeader>
-          <CardTitle>Activate Store</CardTitle>
-          <p className="text-xs text-slate-500 mt-0.5">Sign in with a Supabase Auth user that belongs to this pilot store.</p>
+        <CardHeader className="py-4">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="w-full flex items-center justify-between text-left cursor-pointer"
+          >
+            <div>
+              <CardTitle className="text-base">Advanced: Custom Supabase Server &amp; Self-Hosting</CardTitle>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {usingDefaultServer ? "Using built-in InventoriMan cloud server" : `Custom server: ${supabaseUrl}`}
+              </p>
+            </div>
+            {showAdvanced ? <ChevronUp size={18} className="text-slate-400" /> : <ChevronDown size={18} className="text-slate-400" />}
+          </button>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div>
-            <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Pilot Store ID</label>
-            <Input
-              value={activationStoreId}
-              onChange={(e) => setActivationStoreId(e.target.value)}
-              placeholder="store-a"
-            />
-            <p className="text-[11px] text-slate-400 mt-1 px-1">Must match a row in the Supabase <code>stores</code> table and the signed-in user's <code>store_members</code> row.</p>
-          </div>
-          <div>
-            <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Cloud Email</label>
-            <Input
-              type="email"
-              value={cloudEmail}
-              onChange={(e) => setCloudEmail(e.target.value)}
-              placeholder="owner@example.com"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Cloud Password</label>
-            <Input
-              type="password"
-              value={cloudPassword}
-              onChange={(e) => setCloudPassword(e.target.value)}
-              placeholder="Supabase Auth password"
-            />
-          </div>
-          <Button onClick={handleActivate} disabled={activating} className="w-full">
-            {activating ? <><RefreshCw size={16} className="animate-spin mr-2" /> Activating...</> : "Activate Store"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      {/* Setup Guide */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-50 dark:bg-blue-500/10 rounded-xl">
-                <Database size={20} className="text-blue-600" />
+        {showAdvanced && (
+          <CardContent className="space-y-5 pt-2 border-t border-slate-100 dark:border-dark-border">
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Optional Store ID Override</label>
+                <Input
+                  value={activationStoreId}
+                  onChange={(e) => setActivationStoreId(e.target.value)}
+                  placeholder="Auto-resolved from your account (leave blank unless joining a specific branch)"
+                />
               </div>
               <div>
-                <CardTitle>Supabase Table Setup</CardTitle>
-                <p className="text-xs text-slate-500 mt-0.5">Create the required tables in your Supabase project</p>
+                <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">Supabase Project URL</label>
+                <Input
+                  value={supabaseUrl}
+                  onChange={(e) => setSupabaseUrl(e.target.value)}
+                  placeholder="https://xxxxxxxxxxxx.supabase.co"
+                />
               </div>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  {isConfigured ? "New publishable/anon key (leave blank to keep current)" : "Supabase publishable/anon key"}
+                </label>
+                <div className="relative">
+                  <Input
+                    type={showKey ? "text" : "password"}
+                    value={supabaseKey}
+                    onChange={(e) => setSupabaseKey(e.target.value)}
+                    placeholder={isConfigured ? "Enter new key to update" : "sb_publishable_..."}
+                    className="pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey(!showKey)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 px-1">Use a scoped publishable/anon key with Row Level Security policies. Service-role keys must never be used in this desktop app.</p>
+              </div>
+              <Button onClick={handleSave} disabled={saving} variant="outline" className="w-full">
+                {saving ? <><RefreshCw size={16} className="animate-spin mr-2" /> Saving...</> : "Save Custom Server Settings"}
+              </Button>
             </div>
-            <Button variant="outline" size="sm" onClick={() => setShowSql(!showSql)}>
-              {showSql ? "Hide SQL" : "Show SQL"}
-            </Button>
-          </div>
-        </CardHeader>
-        {showSql && (
-          <CardContent className="space-y-3">
-            <ol className="space-y-1.5 text-sm text-slate-600 dark:text-slate-400 list-decimal list-inside">
-              <li>Go to your Supabase project dashboard</li>
-              <li>Open the <strong>SQL Editor</strong></li>
-              <li>Paste and run the SQL below</li>
-              <li>Come back here and configure your URL + API key</li>
-            </ol>
-            <div className="relative">
-              <pre className="bg-slate-900 text-emerald-400 text-xs p-4 rounded-xl overflow-auto max-h-60 font-mono leading-relaxed">
-                {SUPABASE_SQL}
-              </pre>
-              <div className="absolute top-3 right-3 flex gap-2">
-                <Button size="sm" variant="outline" className="bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700" onClick={handleCopySql}>
-                  {copiedSql ? "Copied!" : "Copy SQL"}
+
+            <div className="pt-4 border-t border-slate-100 dark:border-dark-border space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Database size={18} className="text-blue-600" />
+                  <div>
+                    <p className="text-sm font-bold">Self-Hosted Supabase Table Setup</p>
+                    <p className="text-xs text-slate-500">Only needed if you point the app to your own Supabase project</p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setShowSql(!showSql)}>
+                  {showSql ? "Hide SQL" : "Show SQL"}
                 </Button>
               </div>
+              {showSql && (
+                <div className="relative">
+                  <pre className="bg-slate-900 text-emerald-400 text-xs p-4 rounded-xl overflow-auto max-h-60 font-mono leading-relaxed">
+                    {SUPABASE_SQL}
+                  </pre>
+                  <div className="absolute top-3 right-3 flex gap-2">
+                    <Button size="sm" variant="outline" className="bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700" onClick={handleCopySql}>
+                      {copiedSql ? "Copied!" : "Copy SQL"}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-            <p className="text-xs text-slate-400">
-              For production, also configure Row Level Security (RLS) policies to restrict access by store_id.
-            </p>
           </CardContent>
         )}
       </Card>
@@ -739,8 +924,8 @@ export const CloudSyncSettings: React.FC = () => {
           <div className="space-y-3">
             {[
               { icon: "1", title: "Offline-first", desc: "All operations save to local SQLite first — the app works 100% without internet." },
-              { icon: "2", title: "Queue-based sync", desc: "Every create/update/delete adds a record to the sync_queue table." },
-              { icon: "3", title: "Auto-sync", desc: "Every 30 seconds, pending items are pushed to Supabase via upsert." },
+              { icon: "2", title: "One-step sign in", desc: "Sign up or log in with your email and password — your cloud store isolates automatically via RLS." },
+              { icon: "3", title: "Auto-sync", desc: "Every 30 seconds, pending items are pushed to Supabase and changes pull via realtime." },
               { icon: "4", title: "Retry logic", desc: "Failed items are retried up to 10 times before being marked as permanently failed." },
             ].map((item) => (
               <div key={item.icon} className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">

@@ -2,7 +2,13 @@ const { app } = require("electron");
 const { db } = require("./db.cjs");
 const { log } = require("./logger.cjs");
 const { prepareSyncOperation } = require("./syncPayloads.cjs");
-const { normalizeStoreActivation, normalizeStoreId, normalizeSyncSettings } = require("./supabaseSyncConfig.cjs");
+const {
+  DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+  DEFAULT_SUPABASE_URL,
+  normalizeStoreActivation,
+  normalizeStoreId,
+  normalizeSyncSettings,
+} = require("./supabaseSyncConfig.cjs");
 const {
   generateVectorClock,
   parseVectorClock,
@@ -32,8 +38,9 @@ class SyncManager {
   async getSettings() {
     const pendingCount = await this.getPendingCount();
     return {
-      url: this.supabaseUrl || "",
+      url: this.supabaseUrl || DEFAULT_SUPABASE_URL,
       isConfigured: !!(this.supabaseUrl && this.supabaseKey),
+      usingDefaultServer: !this.supabaseUrl || this.supabaseUrl === DEFAULT_SUPABASE_URL,
       isActivated: this.isActivated(),
       isAuthenticated: !!this.session?.access_token,
       storeId: this.storeId || "",
@@ -107,13 +114,130 @@ class SyncManager {
     await db.run("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", [key, value]);
   }
 
+  async _persistActivatedSession({ settings, authSession, user, email, storeId, storeName }) {
+    const activation = normalizeStoreActivation({
+      storeId,
+      storeName,
+      userEmail: user?.email || email,
+    });
+
+    this.supabaseUrl = settings.url;
+    this.supabaseKey = settings.key;
+    this.storeId = activation.storeId;
+    this.storeName = activation.storeName;
+    this.userEmail = activation.userEmail;
+    this.session = {
+      access_token: authSession.access_token,
+      refresh_token: authSession.refresh_token,
+      expires_at: authSession.expires_at,
+      token_type: authSession.token_type,
+      user: { id: user.id, email: activation.userEmail },
+    };
+
+    await this.saveSetting("supabase_url", settings.url);
+    await this.saveSetting("supabase_key", settings.key);
+    await this.saveSetting("cloud_store_id", activation.storeId);
+    await this.saveSetting("cloud_store_name", activation.storeName);
+    await this.saveSetting("cloud_user_email", activation.userEmail);
+    await this.saveSetting("cloud_auth_session", JSON.stringify(this.session));
+    await this.initSupabase();
+    this.processQueue().catch((err) => log.warn("SyncManager: Initial queue sync warning", err));
+
+    return {
+      success: true,
+      storeId: activation.storeId,
+      storeName: activation.storeName,
+      userEmail: activation.userEmail,
+    };
+  }
+
+  async _resolveEffectiveSyncSettings(args = {}) {
+    const savedUrl = (await db.get("SELECT value FROM settings WHERE key = 'supabase_url'"))?.value || "";
+    const savedKey = (await db.get("SELECT value FROM settings WHERE key = 'supabase_key'"))?.value || "";
+    const effectiveUrl = (typeof args.url === "string" && args.url.trim()) || this.supabaseUrl || savedUrl || DEFAULT_SUPABASE_URL;
+    const effectiveCurrentKey = this.supabaseKey || savedKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+    return normalizeSyncSettings({ url: effectiveUrl, key: args.key || "", currentKey: effectiveCurrentKey });
+  }
+
+  async signUp(args = {}) {
+    try {
+      const settings = await this._resolveEffectiveSyncSettings(args);
+      const email = typeof args.email === "string" ? args.email.trim().toLowerCase() : "";
+      const password = typeof args.password === "string" ? args.password : "";
+      const storeNameInput = typeof args.storeName === "string" && args.storeName.trim() ? args.storeName.trim() : "My Store";
+
+      if (!email || !password) {
+        throw new Error("Cloud email and password are required.");
+      }
+
+      const { createClient } = require("@supabase/supabase-js");
+      const client = createClient(settings.url, settings.key, {
+        auth: {
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+          persistSession: false,
+        },
+      });
+
+      const { data: authData, error: signUpError } = await client.auth.signUp({
+        email,
+        password,
+        options: { data: { store_name: storeNameInput } },
+      });
+      if (signUpError) throw new Error(signUpError.message);
+      if (!authData?.user?.id) {
+        throw new Error("Cloud sign-up did not return a user account.");
+      }
+
+      if (!authData.session?.access_token) {
+        await this.saveSetting("supabase_url", settings.url);
+        await this.saveSetting("supabase_key", settings.key);
+        this.supabaseUrl = settings.url;
+        this.supabaseKey = settings.key;
+        return {
+          success: true,
+          requiresEmailConfirmation: true,
+          userEmail: email,
+          message: "Account created! Please check your email to confirm your account, then sign in.",
+        };
+      }
+
+      await client.auth.setSession({
+        access_token: authData.session.access_token,
+        refresh_token: authData.session.refresh_token || "",
+      });
+
+      const { data: bootRows, error: bootError } = await client.rpc("bootstrap_tenant_store", {
+        p_store_name: storeNameInput,
+      });
+      if (bootError) throw new Error(bootError.message);
+      const boot = Array.isArray(bootRows) ? bootRows[0] : bootRows;
+      if (!boot?.store_id) {
+        throw new Error("Could not provision a cloud store for this account.");
+      }
+
+      const activated = await this._persistActivatedSession({
+        settings,
+        authSession: authData.session,
+        user: authData.user,
+        email,
+        storeId: boot.store_id,
+        storeName: boot.store_name || storeNameInput,
+      });
+      return { ...activated, requiresEmailConfirmation: false };
+    } catch (err) {
+      log.error("SyncManager: Cloud sign-up failed", err);
+      return { success: false, error: err.message };
+    }
+  }
+
   async signIn(args = {}) {
     try {
-      const currentKey = this.supabaseKey || (await db.get("SELECT value FROM settings WHERE key = 'supabase_key'"))?.value || "";
-      const settings = normalizeSyncSettings({ url: args.url || this.supabaseUrl, key: args.key || "", currentKey });
+      const settings = await this._resolveEffectiveSyncSettings(args);
       const email = typeof args.email === "string" ? args.email.trim().toLowerCase() : "";
       const password = typeof args.password === "string" ? args.password : "";
       const requestedStoreId = args.storeId ? normalizeStoreId(args.storeId, { allowDefault: false }) : null;
+      const fallbackStoreName = typeof args.storeName === "string" && args.storeName.trim() ? args.storeName.trim() : null;
 
       if (!email || !password) {
         throw new Error("Cloud email and password are required.");
@@ -134,51 +258,44 @@ class SyncManager {
         throw new Error("Cloud sign-in did not return a valid session.");
       }
 
+      await client.auth.setSession({
+        access_token: authData.session.access_token,
+        refresh_token: authData.session.refresh_token || "",
+      });
+
       let membershipQuery = client.from("store_members").select("store_id, role, stores(name)").limit(10);
       if (requestedStoreId) membershipQuery = membershipQuery.eq("store_id", requestedStoreId);
       const { data: memberships, error: membershipError } = await membershipQuery;
       if (membershipError) throw new Error(membershipError.message);
+
+      let storeId = null;
+      let storeName = null;
       const membership = Array.isArray(memberships) ? memberships[0] : null;
-      if (!membership?.store_id) {
-        throw new Error(requestedStoreId ? "This cloud user is not a member of the requested store." : "This cloud user is not assigned to any pilot store.");
+      if (membership?.store_id) {
+        storeId = membership.store_id;
+        storeName = Array.isArray(membership.stores) ? membership.stores[0]?.name : membership.stores?.name;
+      } else if (!requestedStoreId) {
+        const { data: bootRows, error: bootError } = await client.rpc("bootstrap_tenant_store", {
+          p_store_name: fallbackStoreName,
+        });
+        if (bootError) throw new Error(bootError.message);
+        const boot = Array.isArray(bootRows) ? bootRows[0] : bootRows;
+        storeId = boot?.store_id || null;
+        storeName = boot?.store_name || fallbackStoreName;
       }
 
-      const storeName = Array.isArray(membership.stores)
-        ? membership.stores[0]?.name
-        : membership.stores?.name;
-      const activation = normalizeStoreActivation({
-        storeId: membership.store_id,
+      if (!storeId) {
+        throw new Error(requestedStoreId ? "This cloud user is not a member of the requested store." : "Could not resolve a cloud store for this account.");
+      }
+
+      return await this._persistActivatedSession({
+        settings,
+        authSession: authData.session,
+        user: authData.user,
+        email,
+        storeId,
         storeName,
-        userEmail: authData.user.email || email,
       });
-
-      this.supabaseUrl = settings.url;
-      this.supabaseKey = settings.key;
-      this.storeId = activation.storeId;
-      this.storeName = activation.storeName;
-      this.userEmail = activation.userEmail;
-      this.session = {
-        access_token: authData.session.access_token,
-        refresh_token: authData.session.refresh_token,
-        expires_at: authData.session.expires_at,
-        token_type: authData.session.token_type,
-        user: { id: authData.user.id, email: activation.userEmail },
-      };
-
-      await this.saveSetting("supabase_url", settings.url);
-      await this.saveSetting("supabase_key", settings.key);
-      await this.saveSetting("cloud_store_id", activation.storeId);
-      await this.saveSetting("cloud_store_name", activation.storeName);
-      await this.saveSetting("cloud_user_email", activation.userEmail);
-      await this.saveSetting("cloud_auth_session", JSON.stringify(this.session));
-      await this.initSupabase();
-
-      return {
-        success: true,
-        storeId: activation.storeId,
-        storeName: activation.storeName,
-        userEmail: activation.userEmail,
-      };
     } catch (err) {
       log.error("SyncManager: Cloud sign-in failed", err);
       return { success: false, error: err.message };
@@ -235,10 +352,22 @@ class SyncManager {
       const { createClient } = require("@supabase/supabase-js");
       this.supabase = createClient(this.supabaseUrl, this.supabaseKey, {
         auth: {
-          autoRefreshToken: false,
+          autoRefreshToken: true,
           detectSessionInUrl: false,
           persistSession: false,
         },
+      });
+      this.supabase.auth.onAuthStateChange((event, nextSession) => {
+        if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && nextSession?.access_token && this.session?.user) {
+          this.session = {
+            access_token: nextSession.access_token,
+            refresh_token: nextSession.refresh_token || this.session.refresh_token,
+            expires_at: nextSession.expires_at,
+            token_type: nextSession.token_type,
+            user: this.session.user,
+          };
+          this.saveSetting("cloud_auth_session", JSON.stringify(this.session)).catch(() => {});
+        }
       });
       const { error } = await this.supabase.auth.setSession({
         access_token: this.session.access_token,
@@ -328,8 +457,8 @@ class SyncManager {
       const storeNameRow = await db.get("SELECT value FROM settings WHERE key = 'cloud_store_name'");
       const userEmailRow = await db.get("SELECT value FROM settings WHERE key = 'cloud_user_email'");
       const sessionRow = await db.get("SELECT value FROM settings WHERE key = 'cloud_auth_session'");
-      this.supabaseUrl = urlRow ? urlRow.value : null;
-      this.supabaseKey = keyRow ? keyRow.value : null;
+      this.supabaseUrl = urlRow?.value || DEFAULT_SUPABASE_URL;
+      this.supabaseKey = keyRow?.value || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
       this.storeId = storeIdRow?.value || null;
       this.storeName = storeNameRow?.value || null;
       this.userEmail = userEmailRow?.value || null;
