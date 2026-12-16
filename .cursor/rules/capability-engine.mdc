@@ -1,0 +1,12 @@
+---
+description: Enforce capability-driven business mode architecture and IPC parity
+alwaysApply: true
+---
+
+# Capability Engine Rule
+
+- Never branch on a business mode name (e.g., `mode === "restaurant"` or `businessType === "textile"`).
+- Always query `hasCapability("<flag>")` from `src/hooks/useBusinessMode.ts`.
+- Keep `src/config/businessModes.ts` as the single source of truth for modes and capability flags.
+- Whenever modifying modes or capabilities, keep `BUSINESS_MODE_IDS` and `CAPABILITY_IDS` in `electron/applicationIpc.cjs` in exact parity with `src/config/businessModes.ts` and verify with `tests/businessModes.test.cjs`.
+- New capabilities must wire through `CAPABILITY_DEFS` (including `requires` dependencies) and hide/show UI cleanly without mode-specific forks.

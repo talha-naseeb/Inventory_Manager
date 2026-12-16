@@ -192,3 +192,93 @@ test("main process sync queue derives the active store from the authenticated se
   assert.match(applicationIpcSource, /queueOperation\(db, session\.storeId/);
   assert.match(applicationIpcSource, /base_version_json, conflict_status/);
 });
+
+test("Supabase multi-tenant RLS migration enforces forced RLS and security-definer store membership", () => {
+  const migrationPath = path.join(repoRoot, "supabase/migrations/20261216000000_multi_tenant_rls.sql");
+  assert.ok(fs.existsSync(migrationPath), "Multi-tenant RLS migration file must exist");
+  const sql = fs.readFileSync(migrationPath, "utf8");
+
+  const requiredTables = [
+    "stores",
+    "store_members",
+    "brands",
+    "products",
+    "product_variants",
+    "customers",
+    "shifts",
+    "cash_drawer_events",
+    "orders",
+    "order_items",
+    "order_payments",
+    "returns",
+    "rolls",
+    "inventory_logs",
+    "customer_credit_logs",
+    "suppliers",
+    "purchase_orders",
+    "purchase_order_items",
+    "audit_logs",
+  ];
+
+  for (const table of requiredTables) {
+    assert.match(sql, new RegExp(`alter table ${table} enable row level security;`), `${table} missing enable RLS`);
+    assert.match(sql, new RegExp(`alter table ${table} force row level security;`), `${table} missing force RLS`);
+  }
+
+  assert.match(sql, /security definer/i);
+  assert.match(sql, /set search_path = public/i);
+  assert.match(sql, /auth\.uid\(\)/i);
+  assert.doesNotMatch(sql, /to anon/i);
+  assert.doesNotMatch(sql, /x-store-id/i);
+});
+
+test("tenant isolation prevents Store A sessions from reading Store B products, variants, prices, or orders", async () => {
+  const Database = require("better-sqlite3");
+  const { runMigrations } = require("../electron/migrations.cjs");
+  const { registerApplicationIpc } = require("../electron/applicationIpc.cjs");
+  const { searchProducts } = require("../electron/productSearchService.cjs");
+
+  const raw = new Database(":memory:");
+  raw.pragma("foreign_keys = ON");
+  const db = {
+    all: async (sql, params = []) => raw.prepare(sql).all(...params),
+    get: async (sql, params = []) => raw.prepare(sql).get(...params),
+    run: async (sql, params = []) => raw.prepare(sql).run(...params),
+    transaction: async (queries) => raw.transaction((ops) => ops.forEach((op) => raw.prepare(op.sql).run(...(op.params || []))))(queries),
+  };
+  await runMigrations(db);
+
+  raw.prepare("INSERT INTO products (id,store_id,name,sku,price,wholesale_price,stock) VALUES (?,?,?,?,?,?,?)")
+    .run("prod-a", "store-a", "Store A Tee", "SKU-A", 500, 400, 10);
+  raw.prepare("INSERT INTO products (id,store_id,name,sku,price,wholesale_price,stock) VALUES (?,?,?,?,?,?,?)")
+    .run("prod-b", "store-b", "Store B Secret", "SKU-B", 9999, 8888, 5);
+  raw.prepare("INSERT INTO product_variants (id,store_id,product_id,size,color,sku,price,wholesale_price,stock) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run("var-b", "store-b", "prod-b", "XL", "Gold", "SKU-B-XL", 9999, 8888, 5);
+  raw.prepare("INSERT INTO orders (id,store_id,customer_name,total,payment_method,status) VALUES (?,?,?,?,?,?)")
+    .run("ord-a", "store-a", "Alice", 500, "cash", "completed");
+  raw.prepare("INSERT INTO orders (id,store_id,customer_name,total,payment_method,status) VALUES (?,?,?,?,?,?)")
+    .run("ord-b", "store-b", "Bob Secret", 9999, "cash", "completed");
+
+  const routes = new Map();
+  const collect = (channel, ...args) => routes.set(channel, { validate: args.at(-2), handler: args.at(-1) });
+  registerApplicationIpc({ router: { public: collect, authenticated: collect, secure: collect }, db, searchProducts });
+
+  const sessionA = { id: "owner-a", role: "owner", storeId: "store-a" };
+
+  const listedProducts = await routes.get("products:list").handler({ payload: routes.get("products:list").validate({}), session: sessionA });
+  assert.deepEqual(listedProducts.map((p) => p.id), ["prod-a"]);
+
+  const searchedProducts = await routes.get("products:search").handler({ payload: routes.get("products:search").validate({ search: "Secret", category: "All" }), session: sessionA });
+  assert.equal(searchedProducts.length, 0);
+
+  const skuLookup = await routes.get("products:getBySku").handler({ payload: routes.get("products:getBySku").validate({ sku: "SKU-B-XL" }), session: sessionA });
+  assert.equal(skuLookup, null);
+
+  const variantsLookup = await routes.get("products:getVariants").handler({ payload: routes.get("products:getVariants").validate({ productId: "prod-b" }), session: sessionA });
+  assert.equal(variantsLookup.length, 0);
+
+  const listedOrders = await routes.get("orders:list").handler({ payload: routes.get("orders:list").validate({}), session: sessionA });
+  assert.deepEqual(listedOrders.map((o) => o.id), ["ord-a"]);
+
+  raw.close();
+});
