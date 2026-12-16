@@ -4,6 +4,8 @@ import { Button } from "../ui/Button";
 import { usePOSStore } from "../../store/usePOSStore";
 import { useThemeStore } from "../../store/useThemeStore";
 import { cn } from "../../lib/utils";
+import { OverridePinModal } from "./OverridePinModal";
+import { formatIpcError, isPermissionLimitError } from "../../lib/permissionErrors";
 import type { Order } from "../../types";
 
 interface ReturnExchangeModalProps {
@@ -20,6 +22,7 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
   const [returnItems, setReturnItems] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string | null>(null);
   const startExchangeDraft = usePOSStore((state) => state.startExchangeDraft);
   const clearCart = usePOSStore((state) => state.clearCart);
   const { businessDetails } = useThemeStore();
@@ -103,31 +106,49 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
     return sum + returnQty * item.price;
   }, 0);
 
+  const buildReturnItems = () =>
+    returnableItems
+      .filter((item) => (returnItems[item.productId] || 0) > 0)
+      .map((item) => ({
+        id: `ret-${item.productId}-${crypto.randomUUID()}`,
+        productId: item.productId,
+        name: item.name,
+        quantity: returnItems[item.productId],
+        price: item.price,
+        total: returnItems[item.productId] * item.price,
+        unit: item.unit,
+        priceType: item.priceType || "retail",
+      }));
+
+  const submitRefund = async (overridePin?: string) => {
+    const itemsToRecord = buildReturnItems();
+    const { dbService } = await import("../../services/database");
+    const result = await dbService.recordReturn({
+      requestId: crypto.randomUUID(),
+      returnId: crypto.randomUUID(),
+      orderId: order.id,
+      balanceOutcome: hasSavedCustomer ? balanceOutcome : "cash_refund",
+      items: itemsToRecord,
+      ...(overridePin ? { overridePin } : {}),
+    });
+    if (!result?.success) throw new Error(result?.error || "Return failed");
+    setOverrideReason(null);
+    onComplete(selectedType, returnTotal);
+    onClose();
+  };
+
   const handleComplete = async () => {
     if (returnTotal <= 0 || submitting) return;
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const itemsToRecord = returnableItems
-        .filter((item) => (returnItems[item.productId] || 0) > 0)
-        .map((item) => ({
-          id: `ret-${item.productId}-${crypto.randomUUID()}`,
-          productId: item.productId,
-          name: item.name,
-          quantity: returnItems[item.productId],
-          price: item.price,
-          total: returnItems[item.productId] * item.price,
-          unit: item.unit,
-          priceType: item.priceType || "retail",
-        }));
-
       if (selectedType === "exchange") {
         clearCart();
         startExchangeDraft({
           originalOrderId: order.id,
           customerId: order.customerId || null,
           customerName: order.customerName || "Cash Customer",
-          returnedItems: itemsToRecord as any,
+          returnedItems: buildReturnItems() as any,
           returnCredit: returnTotal,
         });
         onComplete(selectedType, returnTotal);
@@ -135,23 +156,14 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
         return;
       }
 
-      const { dbService } = await import("../../services/database");
-      const result = await dbService.recordReturn({
-        requestId: crypto.randomUUID(),
-        returnId: crypto.randomUUID(),
-        orderId: order.id,
-        balanceOutcome: hasSavedCustomer ? balanceOutcome : "cash_refund",
-        items: itemsToRecord,
-      });
-      if (!result?.success) throw new Error(result?.error || "Return failed");
-
-      onComplete(selectedType, returnTotal);
-      onClose();
+      await submitRefund();
     } catch (error: any) {
+      if (isPermissionLimitError(error)) {
+        setOverrideReason(formatIpcError(error, "Refund requires manager override."));
+        return;
+      }
       console.error("Failed to save return record:", error);
-      const rawMsg = error?.message || "Error saving return record.";
-      const cleaned = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*|SecurityError:\s*)?/i, "");
-      setErrorMessage(cleaned || "Error saving return record.");
+      setErrorMessage(formatIpcError(error, "Error saving return record."));
     } finally {
       setSubmitting(false);
     }
@@ -357,6 +369,13 @@ export const ReturnExchangeModal: React.FC<ReturnExchangeModalProps> = ({ isOpen
           </Button>
         </div>
       </div>
+      <OverridePinModal
+        isOpen={Boolean(overrideReason)}
+        reason={overrideReason || ""}
+        actionLabel='Approve Refund'
+        onCancel={() => setOverrideReason(null)}
+        onConfirm={(pin) => submitRefund(pin)}
+      />
     </div>
   );
 };

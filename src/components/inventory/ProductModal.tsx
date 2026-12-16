@@ -9,6 +9,7 @@ import { cn } from "../../lib/utils";
 import type { Product } from "../../types";
 import { useBusinessProfile } from "../../hooks/useBusinessProfile";
 import { useBusinessMode } from "../../hooks/useBusinessMode";
+import { usePermissions } from "../../hooks/usePermissions";
 import { useThemeStore } from "../../store/useThemeStore";
 
 interface ProductModalProps {
@@ -62,6 +63,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
   const canPriceByWeight = hasCapability("weight_pricing");
   const canUseBarcodes = hasCapability("barcode_labels");
   const canUseVariants = hasCapability("variants");
+  const { canRule } = usePermissions();
+  const canViewCost = canRule("canViewCost");
   const { businessDetails } = useThemeStore();
   const fieldId = useId();
   const [formData, setFormData] = useState<FormData>(initialForm);
@@ -463,7 +466,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                   </div>
                 </div>
 
-                <div className='grid grid-cols-2 gap-4'>
+                <div className={cn("grid gap-4", canViewCost ? "grid-cols-2" : "grid-cols-1")}>
                   <div>
                     <label htmlFor={wholesalePriceInputId} className='block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2'>Wholesale Price *</label>
                     <input
@@ -480,21 +483,23 @@ export const ProductModal: React.FC<ProductModalProps> = ({ isOpen, onClose, onS
                     />
                     {errors.wholesale_price && <p className='text-rose-500 text-xs mt-1'>{errors.wholesale_price}</p>}
                   </div>
-                  <div>
-                    <label htmlFor={costPriceInputId} className='block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2'>Cost Price</label>
-                    <input
-                      id={costPriceInputId}
-                      type='number'
-                      step='0.01'
-                      value={formData.cost_price}
-                      onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
-                      className='w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-900 dark:text-white focus:border-primary transition-colors'
-                      placeholder='0.00'
-                    />
-                  </div>
+                  {canViewCost && (
+                    <div>
+                      <label htmlFor={costPriceInputId} className='block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2'>Cost Price</label>
+                      <input
+                        id={costPriceInputId}
+                        type='number'
+                        step='0.01'
+                        value={formData.cost_price}
+                        onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
+                        className='w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-dark-border bg-white dark:bg-dark-bg text-slate-900 dark:text-white focus:border-primary transition-colors'
+                        placeholder='0.00'
+                      />
+                    </div>
+                  )}
                 </div>
 
-                {(() => {
+                {canViewCost && (() => {
                   const retail = parseFloat(formData.price) || 0;
                   const wholesale = parseFloat(formData.wholesale_price) || 0;
                   const cost = parseFloat(formData.cost_price) || 0;

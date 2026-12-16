@@ -5,6 +5,8 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import type { Product } from "../../types";
 import { dbService } from "../../services/database";
+import { OverridePinModal } from "../pos/OverridePinModal";
+import { formatIpcError, isPermissionLimitError } from "../../lib/permissionErrors";
 
 interface Props {
   product: Product | null;
@@ -29,6 +31,7 @@ export const StockAdjustModal: React.FC<Props> = ({ product, isOpen, onClose, on
   const [customReason, setCustomReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string | null>(null);
 
   if (!product) return null;
 
@@ -41,27 +44,36 @@ export const StockAdjustModal: React.FC<Props> = ({ product, isOpen, onClose, on
     setReason(REASONS[0]);
     setCustomReason("");
     setError(null);
+    setOverrideReason(null);
     onClose();
   };
 
-  const handleSave = async () => {
+  const submitSave = async (overridePin?: string) => {
     if (!qty || qty <= 0) return setError("Enter a valid quantity greater than 0.");
     const finalReason = reason === "Other" ? customReason.trim() || "Other" : reason;
 
     setSaving(true);
     setError(null);
     try {
-      const result = await dbService.adjustStock(product.id, adjustment, finalReason);
+      const result = await dbService.adjustStock(product.id, adjustment, finalReason, overridePin);
 
       if (!result?.success) throw new Error(result?.error || "Adjustment failed");
+      setOverrideReason(null);
       onSuccess(Number(result.newStock));
       handleClose();
     } catch (err: any) {
-      setError(err.message || "Adjustment failed.");
+      if (!overridePin && isPermissionLimitError(err)) {
+        setOverrideReason(formatIpcError(err, "Stock adjustment requires manager approval."));
+        return;
+      }
+      if (overridePin) throw err;
+      setError(formatIpcError(err, "Adjustment failed."));
     } finally {
       setSaving(false);
     }
   };
+
+  const handleSave = () => void submitSave();
 
   return (
     <AnimatePresence>
@@ -188,6 +200,13 @@ export const StockAdjustModal: React.FC<Props> = ({ product, isOpen, onClose, on
               </Button>
             </div>
           </motion.div>
+          <OverridePinModal
+            isOpen={Boolean(overrideReason)}
+            reason={overrideReason || ""}
+            actionLabel='Approve Stock Adjustment'
+            onCancel={() => setOverrideReason(null)}
+            onConfirm={(pin) => submitSave(pin)}
+          />
         </div>
       )}
     </AnimatePresence>

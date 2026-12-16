@@ -16,17 +16,25 @@ import { syncService } from "./services/syncService";
 import { UpdateBanner } from "./components/layout/UpdateBanner";
 import { SubscriptionBanner } from "./components/layout/SubscriptionBanner";
 import { useBusinessProfileStore } from "./store/useBusinessProfileStore";
+import { useLicenseStore } from "./store/useLicenseStore";
 
 function App() {
-  const { isAuthenticated, currentStaff } = useAuthStore();
+  const { isAuthenticated, currentStaff, refreshPermissions } = useAuthStore();
   const [currentPage, setCurrentPage] = useState("dashboard");
   const [pageParams, setPageParams] = useState<any>(null);
   const hydrateBusinessProfile = useBusinessProfileStore((state) => state.hydrate);
+  const hydrateLicense = useLicenseStore((state) => state.hydrate);
+
+  useEffect(() => {
+    void hydrateLicense();
+  }, [hydrateLicense]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
     void hydrateBusinessProfile();
-  }, [hydrateBusinessProfile, isAuthenticated]);
+    void hydrateLicense();
+    void refreshPermissions();
+  }, [hydrateBusinessProfile, hydrateLicense, refreshPermissions, isAuthenticated]);
 
   useEffect(() => {
     if (isAuthenticated && currentStaff?.role === "cashier") setCurrentPage("pos");
@@ -69,7 +77,7 @@ function App() {
   return (
     <ThemeProvider>
       <UpdateBanner />
-      <SubscriptionBanner />
+      <SubscriptionBanner onOpenLicense={() => handleNavigate("settings", { activeTab: "license" })} />
       {!isAuthenticated ? (
         <Login />
       ) : (

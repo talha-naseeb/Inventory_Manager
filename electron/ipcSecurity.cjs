@@ -147,21 +147,51 @@ class SessionManager {
     return { requiresOwnerEnrollment: Boolean(pendingOwner && !usableOwner) };
   }
 
-  _assertNotLocked(clientId) {
-    const state = this.attempts.get(clientId);
+  async _getLockoutState(clientId) {
+    const clientKey = String(clientId);
+    try {
+      const row = await this.db.get("SELECT failures, locked_until FROM pin_lockouts WHERE client_key = ?", [clientKey]);
+      if (row) {
+        return { failures: Number(row.failures || 0), lockedUntil: Number(row.locked_until || 0) };
+      }
+      return { failures: 0, lockedUntil: 0 };
+    } catch {
+      return this.attempts.get(clientId) || { failures: 0, lockedUntil: 0 };
+    }
+  }
+
+  async _clearLockout(clientId) {
+    this.attempts.delete(clientId);
+    try {
+      await this.db.run("DELETE FROM pin_lockouts WHERE client_key = ?", [String(clientId)]);
+    } catch {
+      // ignore if pin_lockouts table does not exist in partial test DBs
+    }
+  }
+
+  async _assertNotLocked(clientId) {
+    const state = await this._getLockoutState(clientId);
     if (!state?.lockedUntil) return;
     const remaining = state.lockedUntil - this.now();
     if (remaining > 0) {
       throw new SecurityError("PIN_LOCKED", formatPinLockoutMessage(remaining), { retryAfterMs: remaining });
     }
-    this.attempts.delete(clientId);
+    await this._clearLockout(clientId);
   }
 
-  _recordFailure(clientId) {
-    const prior = this.attempts.get(clientId) || { failures: 0, lockedUntil: 0 };
+  async _recordFailure(clientId) {
+    const prior = await this._getLockoutState(clientId);
     const failures = prior.failures + 1;
     const lockedUntil = failures >= this.maxAttempts ? this.now() + this.lockoutMs : 0;
     this.attempts.set(clientId, { failures, lockedUntil });
+    try {
+      await this.db.run(
+        "INSERT INTO pin_lockouts (client_key, failures, locked_until, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(client_key) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = CURRENT_TIMESTAMP",
+        [String(clientId), failures, lockedUntil],
+      );
+    } catch {
+      // ignore if pin_lockouts table does not exist in partial test DBs
+    }
     return { failures, lockedUntil };
   }
 
@@ -184,7 +214,7 @@ class SessionManager {
   async login(clientId, input) {
     assertExactKeys(input, ["pin"], "login payload");
     const pin = validatePin(input.pin);
-    this._assertNotLocked(clientId);
+    await this._assertNotLocked(clientId);
 
     const activeStoreId = await this._getActiveStoreId();
     const staffRows = await this.db.all(
@@ -194,7 +224,7 @@ class SessionManager {
     const staff = staffRows.find((row) => !row.requires_pin_setup && (verifyPin(pin, row.pin_hash) || (!row.pin_hash && row.pin === pin)));
 
     if (!staff) {
-      const attempt = this._recordFailure(clientId);
+      const attempt = await this._recordFailure(clientId);
       if (attempt.lockedUntil) {
         throw new SecurityError("PIN_LOCKED", formatPinLockoutMessage(this.lockoutMs), { retryAfterMs: this.lockoutMs });
       }
@@ -207,7 +237,7 @@ class SessionManager {
 
     const session = this._publicSession(staff, activeStoreId);
     this.sessions.set(clientId, session);
-    this.attempts.delete(clientId);
+    await this._clearLockout(clientId);
     await this.db.run("INSERT INTO login_logs (id, staff_id, action) VALUES (?, ?, ?)", [crypto.randomUUID(), staff.id, "login"]);
     return session;
   }

@@ -8,6 +8,7 @@ import {
   type Capability,
 } from "../config/businessModes";
 import { useBusinessProfileStore } from "../store/useBusinessProfileStore";
+import { getLicenseAllowedCapabilities, useLicenseStore } from "../store/useLicenseStore";
 
 /**
  * The capability engine's React surface (MASTER_PLAN.md Phase 0).
@@ -16,7 +17,7 @@ import { useBusinessProfileStore } from "../store/useBusinessProfileStore";
  * resolution order:
  *   1. mode flags (or hand-picked flags for the "custom" selection)
  *   2. DEV overrides (local testing only, never persisted)
- *   3. license entitlements  — Phase 2 seam, currently allow-all
+ *   3. license entitlements  — Phase 2 intersection
  *   4. role permission matrix — Phase 3 seam, currently allow-all
  */
 
@@ -29,11 +30,17 @@ export function useBusinessMode(): {
   const selection = useBusinessProfileStore((s) => s.businessMode);
   const customCapabilities = useBusinessProfileStore((s) => s.customCapabilities);
   const devOverrides = useDevCapabilityOverrides((s) => s.overrides);
+  const licenseStatus = useLicenseStore((s) => s.licenseStatus);
 
   const { capabilities, mode } = useMemo(() => {
     const base: Capability[] =
       selection === "custom" ? customCapabilities : getBusinessMode(selection).capabilities;
     let resolved = resolveCapabilities(base);
+
+    const licenseAllowed = getLicenseAllowedCapabilities(licenseStatus, customCapabilities);
+    if (licenseAllowed) {
+      resolved = resolveCapabilities(resolved.filter((flag) => licenseAllowed.has(flag)));
+    }
 
     if (import.meta.env.DEV) {
       const forced = new Set<Capability>();
@@ -47,10 +54,9 @@ export function useBusinessMode(): {
       ]);
     }
 
-    // Phase 2 seam: intersect with license entitlements here.
     // Phase 3 seam: intersect with the role permission matrix here.
     return { capabilities: resolved, mode: getBusinessMode(selection) };
-  }, [selection, customCapabilities, devOverrides]);
+  }, [selection, customCapabilities, devOverrides, licenseStatus]);
 
   const hasCapability = useCallback(
     (flag: Capability) => capabilities.includes(flag),

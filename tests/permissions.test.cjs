@@ -229,3 +229,113 @@ test("S1: drawer event denied for cashier, owner override approves; Owner set ca
   assert.equal(updated.success, true);
   assert.equal(updated.rules.discountMaxPercent, 15);
 });
+
+test("S2: custom permission sets CRUD, staff assignment, getMyRules, and inventory stock adjustment override", async () => {
+  const { raw, invoke, productId } = await setupShop();
+
+  // Create a custom permission set blocking direct stock adjustments & cost viewing
+  const created = await invoke(OWNER, "permissions:createSet", {
+    name: "Floor Lead",
+    rules: {
+      discountMaxPercent: 15,
+      discountMaxAmountMinor: null,
+      refundMaxAmountMinor: 5000,
+      canComp: false,
+      canVoid: false,
+      canOpenDrawer: true,
+      canEditPrice: false,
+      canViewCost: false,
+      canAdjustStock: false,
+    },
+  });
+  assert.equal(created.success, true);
+  assert.equal(created.set.isSystem, false);
+
+  // Assign custom set via staff:create
+  const FLOOR_LEAD = 404;
+  const staffRes = await invoke(OWNER, "staff:create", {
+    name: "Floor Lead Staff",
+    pin: "7890",
+    role: "manager",
+    permissionSetId: created.set.id,
+  });
+  assert.equal(staffRes.success, true);
+  await invoke(FLOOR_LEAD, "auth:login", { pin: "7890" });
+
+  // permissions:getMyRules reflects the assigned custom set
+  const myRules = await invoke(FLOOR_LEAD, "permissions:getMyRules");
+  assert.equal(myRules.permissionSetId, created.set.id);
+  assert.equal(myRules.permissionSetName, "Floor Lead");
+  assert.equal(myRules.rules.canAdjustStock, false);
+  assert.equal(myRules.rules.canViewCost, false);
+  assert.equal(myRules.rules.discountMaxPercent, 15);
+
+  // inventory:adjustStock rejects without override and succeeds with owner override PIN + audit log
+  await assert.rejects(
+    () => invoke(FLOOR_LEAD, "inventory:adjustStock", { productId, adjustment: 5, reason: "Count" }),
+    (err) => err.code === "PERMISSION_LIMIT" && /\[PERMISSION_LIMIT\]/.test(err.message),
+  );
+
+  const adjusted = await invoke(FLOOR_LEAD, "inventory:adjustStock", {
+    productId,
+    adjustment: 5,
+    reason: "Count",
+    overridePin: OWNER_PIN,
+  });
+  assert.equal(adjusted.success, true);
+  assert.equal(adjusted.newStock, 25);
+
+  const overrides = raw.prepare("SELECT * FROM audit_logs WHERE action='permission.override' AND entity_type='product'").all();
+  assert.equal(overrides.length, 1);
+
+  // Deleting a custom set clears staff permission_set_id; system sets cannot be deleted
+  const sets = await invoke(OWNER, "permissions:listSets");
+  const cashierSet = sets.find((s) => s.name === "Cashier");
+  const deleteSystem = await invoke(OWNER, "permissions:deleteSet", { id: cashierSet.id });
+  assert.equal(deleteSystem.success, false);
+
+  const deleteCustom = await invoke(OWNER, "permissions:deleteSet", { id: created.set.id });
+  assert.equal(deleteCustom.success, true);
+
+  const staffRow = raw.prepare("SELECT permission_set_id FROM staff WHERE id = ?").get(staffRes.id);
+  assert.equal(staffRow.permission_set_id, null);
+
+  raw.close();
+});
+
+test("S2: PIN lockout persists in SQLite across SessionManager restart", async () => {
+  const raw = new Database(":memory:");
+  raw.pragma("foreign_keys = ON");
+  const db = {
+    all: async (sql, params = []) => raw.prepare(sql).all(...params),
+    get: async (sql, params = []) => raw.prepare(sql).get(...params),
+    run: async (sql, params = []) => raw.prepare(sql).run(...params),
+    transaction: async (queries) => {
+      const tx = raw.transaction((ops) => ops.forEach((op) => raw.prepare(op.sql).run(...(op.params || []))));
+      tx(queries);
+    },
+  };
+  await runMigrations(db);
+  await db.run("UPDATE staff SET pin = '', pin_hash = ?, requires_pin_setup = 0 WHERE role = 'owner'", [hashPin(OWNER_PIN)]);
+
+  let now = 10_000;
+  const firstRun = new SessionManager(db, { now: () => now, maxAttempts: 3, lockoutMs: 60_000 });
+  await assert.rejects(() => firstRun.login(1, { pin: "9999" }), (e) => e.code === "INVALID_PIN");
+  await assert.rejects(() => firstRun.login(1, { pin: "9999" }), (e) => e.code === "INVALID_PIN");
+  await assert.rejects(() => firstRun.login(1, { pin: "9999" }), (e) => e.code === "PIN_LOCKED");
+
+  // Simulate app restart with fresh SessionManager instance backed by same SQLite DB
+  now += 15_000;
+  const restarted = new SessionManager(db, { now: () => now, maxAttempts: 3, lockoutMs: 60_000 });
+  await assert.rejects(
+    () => restarted.login(1, { pin: OWNER_PIN }),
+    (e) => e.code === "PIN_LOCKED" && e.retryAfterMs === 45_000,
+  );
+
+  // Unlocks after remaining lockout duration passes
+  now += 45_001;
+  const session = await restarted.login(1, { pin: OWNER_PIN });
+  assert.equal(session.role, "owner");
+
+  raw.close();
+});

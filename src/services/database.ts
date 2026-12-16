@@ -74,8 +74,8 @@ export const dbService = {
     return requireApi().shifts.open({ openingCash, notes: notes || null });
   },
 
-  async addShiftDrawerEvent(shiftId: string, type: "cash_in" | "paid_out", amount: number, reason?: string) {
-    return requireApi().shifts.addDrawerEvent({ shiftId, type, amount, reason: reason || null });
+  async addShiftDrawerEvent(shiftId: string, type: "cash_in" | "paid_out", amount: number, reason?: string, overridePin?: string) {
+    return requireApi().shifts.addDrawerEvent({ shiftId, type, amount, reason: reason || null, ...(overridePin ? { overridePin } : {}) });
   },
 
   async getShiftSummary(shiftId: string) {
@@ -182,15 +182,15 @@ export const dbService = {
     return requireApi().brands.delete({ id });
   },
 
-  async adjustStock(productId: string, adjustment: number, reason?: string) {
-    return requireApi().inventory.adjustStock({ productId, adjustment, reason });
+  async adjustStock(productId: string, adjustment: number, reason?: string, overridePin?: string) {
+    return requireApi().inventory.adjustStock({ productId, adjustment, reason, ...(overridePin ? { overridePin } : {}) });
   },
 
   async createOrder(orderData: Record<string, unknown>) {
     return requireApi().orders.create(orderData);
   },
 
-  async recordReturn(returnData: { requestId: string; returnId: string; orderId: string; balanceOutcome: "cash_refund" | "store_credit"; items: Array<Record<string, unknown>> }) {
+  async recordReturn(returnData: { requestId: string; returnId: string; orderId: string; balanceOutcome: "cash_refund" | "store_credit"; items: Array<Record<string, unknown>>; overridePin?: string }) {
     return requireApi().returns.create(returnData);
   },
 
